@@ -355,6 +355,14 @@ export class SwarmEngine {
         this.phoneSteps = 0;
         this.pendingRefresh = null;
         this.phoneState = INITIAL_PHONE_STATE;
+        if (this.scenario === "phone") {
+          // The simulated phone just jumped back to the launcher: web targets
+          // from the previous screen are stale. Wait for the workspace to
+          // register fresh nodes instead of proposing against old targets.
+          this.targets.web = [];
+          this.screens.web = null;
+          this.targetsRevision += 1;
+        }
         this.bumpGeneration();
         this.emitControlEvent("SET_GOAL", { goal: command.value });
         if (this.scenario === "phone" && !this.paused && !this.killSwitch) this.schedulePhone(150);
@@ -369,6 +377,11 @@ export class SwarmEngine {
         this.tradeSteps = 0;
         this.pendingRefresh = null;
         this.phoneState = INITIAL_PHONE_STATE;
+        if (command.value === "phone") {
+          this.targets.web = [];
+          this.screens.web = null;
+          this.targetsRevision += 1;
+        }
         this.bumpGeneration();
         this.stopTradeLoop();
         this.emitControlEvent("SET_SCENARIO", { scenario: command.value });

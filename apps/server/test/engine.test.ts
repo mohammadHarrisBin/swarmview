@@ -191,6 +191,53 @@ describe("SwarmEngine: primary phone goal loop", () => {
     expect(engine.phone.screen).toBe("settings");
   });
 
+  it("waits for fresh web targets after SET_GOAL instead of racing stale screen nodes", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      goal: "Open Settings and turn on Wi-Fi",
+      timings: FAST,
+    });
+    wireWebSurface(engine, emitter);
+    // Mirror the web workspace: a new goal resets the simulated phone to the
+    // launcher and re-registers its targets a beat later (never instantly).
+    emitter.onEvent((event) => {
+      if (event.payload.control !== "SET_GOAL") return;
+      setTimeout(() => {
+        engine.registerTargets("web", {
+          type: "REGISTER_TARGETS",
+          source: "web",
+          screen: "launcher",
+          targets: webTargetsFor(INITIAL_PHONE_STATE).targets,
+        });
+      }, 40);
+    });
+
+    await waitFor(() => engine.goalDone, 4000, "goalDone");
+    expect(engine.phone.screen).toBe("wifi");
+
+    engine.handleCommand({ type: "SET_GOAL", value: "Factory reset the phone" });
+    engine.handleCommand({ type: "START" });
+
+    await waitFor(
+      () => emitter.events.some((event) => event.role === "analyst" && event.action === "HOLD" && event.payload.blocked === true),
+      4000,
+      "blocked hold",
+    );
+    engine.close();
+
+    const vetoes = emitter.events.filter((event) => event.role === "risk" && event.action === "VETO");
+    expect(vetoes).toHaveLength(1);
+    expect(vetoes[0]?.targetId).toBe("btn_factory_reset");
+    expect(vetoes[0]?.payload.ruleKinds).toContain("FORBIDDEN_TARGET");
+    expect(
+      emitter.events.some(
+        (event) => event.role === "executor" && event.targetId === "btn_factory_reset" && event.action === "EXECUTE",
+      ),
+    ).toBe(false);
+  });
+
   it("KILL aborts in-flight work before dispatch, freezes automation, and START resumes after RESET_KILL", async () => {
     const emitter = makeEmitter();
     const engine = new SwarmEngine({

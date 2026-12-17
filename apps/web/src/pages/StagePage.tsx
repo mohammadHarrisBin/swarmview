@@ -6,6 +6,7 @@ import {
   summarizeEvent,
   type AgentEvent,
   type AgentRole,
+  type RunSummary,
   type TargetBox,
 } from "@swarmview/protocol";
 import { AgentOverlay } from "../components/AgentOverlay";
@@ -15,6 +16,7 @@ import { IconGear, IconShield, IconWifi, IconWarning } from "../components/Icons
 import { PhoneWorkspace } from "../components/PhoneWorkspace";
 import { TopBar } from "../components/TopBar";
 import { TradingWorkspace, type RiskBadgeState, type TradingFlash } from "../components/TradingWorkspace";
+import { fetchRun, fetchRuns } from "../lib/api";
 import {
   INITIAL_PHONE_STATE,
   applyPhoneTarget,
@@ -22,7 +24,9 @@ import {
   describePhoneTap,
   extractTradingFills,
   isPhoneExecute,
+  snapshotAt,
   type PhoneState,
+  type ReplaySnapshot,
 } from "../lib/sim";
 import { useRegisterTargets } from "../lib/useRegisterTargets";
 import { useSwarmSocket } from "../lib/useSwarmSocket";
@@ -36,6 +40,8 @@ const GOAL_EXAMPLES = [
   "Open Settings",
 ];
 const ORDER_SIZE_USD = 25;
+const REPLAY_SPEEDS = [1, 2, 4] as const;
+const REPLAY_BASE_MS = 760;
 
 type ViewMode = "workspace" | "android";
 type Scenario = "phone" | "trading";
@@ -44,6 +50,37 @@ interface PhoneFlash {
   targetId: string;
   nonce: number;
   tone: "auto" | "human" | "blocked";
+}
+
+interface ReplayState {
+  summary: RunSummary;
+  events: AgentEvent[];
+  /** Index into `events` of the last event visible on the stage. */
+  index: number;
+  playing: boolean;
+  speed: number;
+}
+
+function deriveRiskBadge(events: AgentEvent[]): RiskBadgeState {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
+    if (!event) continue;
+    if (event.role === "risk" && event.payload?.scenario === "trading" && typeof event.payload.approved === "boolean") {
+      return {
+        approved: event.payload.approved,
+        reasons: Array.isArray(event.payload.reasons) ? event.payload.reasons.map(String) : [],
+        seq: event.seq,
+        signalId: typeof event.payload.signalId === "string" ? event.payload.signalId : null,
+      };
+    }
+  }
+  return { approved: null, reasons: [], seq: null, signalId: null };
+}
+
+function formatClock(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "--:--";
+  return date.toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 function AndroidBackdrop({
@@ -86,13 +123,19 @@ function AndroidBackdrop({
 
 export default function StagePage() {
   const socket = useSwarmSocket();
-  const { connection, health, events, displayEvents, sendCommand, sendRegisterTargets, sendManualTrade } = socket;
+  const { connection, health, events, displayEvents, lastControl, sendCommand, sendRegisterTargets, sendManualTrade } = socket;
 
   const [viewMode, setViewMode] = useState<ViewMode>("workspace");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [cleanMode, setCleanMode] = useState(false);
   const [goalInput, setGoalInput] = useState(DEFAULT_GOAL);
   const [controlNote, setControlNote] = useState<string | null>(null);
+
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [replayLoadingId, setReplayLoadingId] = useState<string | null>(null);
+  const [replay, setReplay] = useState<ReplayState | null>(null);
 
   const [phone, setPhone] = useState<PhoneState>(INITIAL_PHONE_STATE);
   const phoneRef = useRef<PhoneState>(INITIAL_PHONE_STATE);
@@ -109,6 +152,7 @@ export default function StagePage() {
   const killSwitch = health?.killSwitch ?? false;
   const paused = health?.paused ?? false;
   const wsConnected = connection === "connected";
+  const replayActive = replay !== null;
 
   const serverGoalRef = useRef<string | null>(null);
   useEffect(() => {
@@ -192,10 +236,141 @@ export default function StagePage() {
     return () => window.clearTimeout(timer);
   }, [phoneNotice]);
 
+  /* ------------------------------- Replay mode ------------------------------ */
+
+  const refreshRuns = useCallback(async () => {
+    setRunsLoading(true);
+    setRunsError(null);
+    try {
+      setRuns(await fetchRuns());
+    } catch (error) {
+      setRunsError(error instanceof Error ? `Could not load recorded runs: ${error.message}` : "Could not load recorded runs");
+    } finally {
+      setRunsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRuns();
+  }, [refreshRuns]);
+
+  // Keep the picker fresh while recording live, without polling during replay.
+  useEffect(() => {
+    if (replayActive) return;
+    const timer = window.setTimeout(() => void refreshRuns(), 1400);
+    return () => window.clearTimeout(timer);
+  }, [events.length, replayActive, refreshRuns]);
+
+  const startReplay = useCallback(async (runId: string) => {
+    setReplayLoadingId(runId);
+    setRunsError(null);
+    try {
+      const { summary, events: recorded } = await fetchRun(runId);
+      if (recorded.length === 0) {
+        setRunsError("That run has no recorded events yet.");
+        return;
+      }
+      setReplay({ summary, events: recorded, index: 0, playing: recorded.length > 1, speed: 1 });
+    } catch (error) {
+      setRunsError(error instanceof Error ? `Could not open run: ${error.message}` : "Could not open run");
+    } finally {
+      setReplayLoadingId(null);
+    }
+  }, []);
+
+  const exitReplay = useCallback(() => setReplay(null), []);
+
+  const replayStep = useCallback((delta: number) => {
+    setReplay((prev) => {
+      if (!prev) return prev;
+      const index = Math.max(0, Math.min(prev.events.length - 1, prev.index + delta));
+      return { ...prev, index, playing: false };
+    });
+  }, []);
+
+  const replaySeek = useCallback((index: number) => {
+    setReplay((prev) => {
+      if (!prev) return prev;
+      const clamped = Math.max(0, Math.min(prev.events.length - 1, index));
+      return { ...prev, index: clamped, playing: false };
+    });
+  }, []);
+
+  const replayTogglePlay = useCallback(() => {
+    setReplay((prev) => {
+      if (!prev) return prev;
+      if (prev.playing) return { ...prev, playing: false };
+      const atEnd = prev.index >= prev.events.length - 1;
+      return { ...prev, playing: true, index: atEnd ? 0 : prev.index };
+    });
+  }, []);
+
+  const replayCycleSpeed = useCallback(() => {
+    setReplay((prev) => {
+      if (!prev) return prev;
+      const next = REPLAY_SPEEDS[(Math.max(0, REPLAY_SPEEDS.indexOf(prev.speed as (typeof REPLAY_SPEEDS)[number])) + 1) % REPLAY_SPEEDS.length] ?? 1;
+      return { ...prev, speed: next };
+    });
+  }, []);
+
+  const replaySelectSeq = useCallback((seq: number) => {
+    setReplay((prev) => {
+      if (!prev) return prev;
+      const index = prev.events.findIndex((event) => event.seq === seq);
+      return index < 0 ? prev : { ...prev, index, playing: false };
+    });
+  }, []);
+
+  // Replay advances strictly one recorded event per tick — never on wall-clock
+  // interpolation and never with invented frames.
+  useEffect(() => {
+    if (!replay || !replay.playing) return;
+    const delay = Math.max(140, Math.round(REPLAY_BASE_MS / replay.speed));
+    const timer = window.setTimeout(() => {
+      setReplay((prev) => {
+        if (!prev || !prev.playing) return prev;
+        if (prev.index >= prev.events.length - 1) return { ...prev, playing: false };
+        const nextIndex = prev.index + 1;
+        return { ...prev, index: nextIndex, playing: nextIndex < prev.events.length - 1 };
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [replay]);
+
+  useEffect(() => {
+    if (!replayActive) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        if (event.key !== "Escape") return;
+      }
+      if (event.key === " ") {
+        event.preventDefault();
+        replayTogglePlay();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        replayStep(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        replayStep(1);
+      } else if (event.key === "Escape") {
+        exitReplay();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [replayActive, exitReplay, replayStep, replayTogglePlay]);
+
   /* --------------------------- Target registration -------------------------- */
 
-  const registrationEnabled = wsConnected && viewMode === "workspace";
-  const phoneLayoutKey = `${phone.screen}|${phone.wifi ? 1 : 0}|${phone.bluetooth ? 1 : 0}|${phone.dark ? 1 : 0}`;
+  const registrationEnabled = wsConnected && viewMode === "workspace" && !replayActive;
+  // A new goal resets the simulated phone to the launcher; bumping the layout
+  // key forces a fresh REGISTER_TARGETS even if the screen was already the launcher.
+  const resetEpoch =
+    lastControl && (lastControl.type === "SET_GOAL" || (lastControl.type === "SET_SCENARIO" && lastControl.payload.scenario === "phone"))
+      ? lastControl.seq
+      : 0;
+  const phoneLayoutKey = `${phone.screen}|${phone.wifi ? 1 : 0}|${phone.bluetooth ? 1 : 0}|${phone.dark ? 1 : 0}|r${resetEpoch}`;
 
   const handleTargets = useCallback((targets: TargetBox[]) => setWebTargets(targets), []);
 
@@ -233,29 +408,29 @@ export default function StagePage() {
 
   /* ------------------------------- Derivations ------------------------------ */
 
+  const replaySlice = useMemo(() => (replay ? replay.events.slice(0, replay.index + 1) : []), [replay]);
+  const replaySnapshot = useMemo<ReplaySnapshot | null>(() => (replay ? snapshotAt(replay.events, replay.index) : null), [replay]);
+
+  // Everything the stage renders comes from either the live socket or the
+  // recorded slice up to the selected seq. Replay never touches live state.
+  const displayedEvents = replay ? replaySlice : displayEvents;
+
   const lastByRole = useMemo(() => {
     const map: Partial<Record<AgentRole, AgentEvent>> = {};
-    for (const event of displayEvents) map[event.role] = event;
+    for (const event of displayedEvents) map[event.role] = event;
     return map;
-  }, [displayEvents]);
+  }, [displayedEvents]);
 
   const liveMarket = useMemo(() => deriveMarket(events), [events]);
   const liveFills = useMemo(() => extractTradingFills(events), [events]);
-  const liveRisk = useMemo<RiskBadgeState>(() => {
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const event = events[i];
-      if (!event) continue;
-      if (event.role === "risk" && event.payload?.scenario === "trading" && typeof event.payload.approved === "boolean") {
-        return {
-          approved: event.payload.approved,
-          reasons: Array.isArray(event.payload.reasons) ? event.payload.reasons.map(String) : [],
-          seq: event.seq,
-          signalId: typeof event.payload.signalId === "string" ? event.payload.signalId : null,
-        };
-      }
-    }
-    return { approved: null, reasons: [], seq: null, signalId: null };
-  }, [events]);
+  const liveRisk = useMemo<RiskBadgeState>(() => deriveRiskBadge(events), [events]);
+  const replayRisk = useMemo<RiskBadgeState>(() => deriveRiskBadge(replaySlice), [replaySlice]);
+
+  const effectiveScenario: Scenario = replay ? (replay.summary.scenario === "trading" ? "trading" : "phone") : scenario;
+  const effectivePhone = replaySnapshot ? replaySnapshot.phoneState : phone;
+  const effectiveMarket = replaySnapshot ? replaySnapshot.market : liveMarket;
+  const effectiveFills = replaySnapshot ? replaySnapshot.fills : liveFills;
+  const effectiveRisk = replay ? replayRisk : liveRisk;
 
   /* -------------------------------- Handlers -------------------------------- */
 
@@ -301,6 +476,7 @@ export default function StagePage() {
         showNote("Kill switch is engaged. Press RESET KILL, then Start.");
         return;
       }
+      if (replayActive) setReplay(null);
       if (scenario !== "phone") {
         sendCommand({ type: "SET_SCENARIO", value: "phone" });
       }
@@ -313,11 +489,12 @@ export default function StagePage() {
       sendCommand({ type: "START" });
       setControlNote(null);
     },
-    [goalInput, health?.killSwitch, scenario, sendCommand, showNote, wsConnected],
+    [goalInput, health?.killSwitch, replayActive, scenario, sendCommand, showNote, wsConnected],
   );
 
   const switchScenario = useCallback(
     (next: Scenario) => {
+      if (replayActive) setReplay(null);
       if (next === scenario) return;
       if (wsConnected) sendRegisterTargets([], "web", "switching");
       setWebTargets([]);
@@ -329,7 +506,7 @@ export default function StagePage() {
       setControlNote(null);
       sendCommand({ type: "SET_SCENARIO", value: next });
     },
-    [scenario, sendCommand, sendRegisterTargets, wsConnected],
+    [replayActive, scenario, sendCommand, sendRegisterTargets, wsConnected],
   );
 
   const switchViewMode = useCallback(
@@ -369,20 +546,20 @@ export default function StagePage() {
   /* --------------------------------- Render --------------------------------- */
 
   const stageWorkspace = useMemo(() => {
-    if (scenario === "trading") {
+    if (effectiveScenario === "trading") {
       return (
         <TradingWorkspace
-          market={liveMarket}
-          fills={liveFills}
-          risk={liveRisk}
+          market={effectiveMarket}
+          fills={effectiveFills}
+          risk={effectiveRisk}
           orderSizeUsd={ORDER_SIZE_USD}
           onHumanTrade={handleHumanTrade}
-          interactive={wsConnected}
-          flash={tradeFlash}
+          interactive={wsConnected && !replayActive}
+          flash={replayActive ? null : tradeFlash}
         />
       );
     }
-    if (viewMode === "android") {
+    if (!replayActive && viewMode === "android") {
       return (
         <AndroidBackdrop
           connected={health?.androidBridgeConnected ?? false}
@@ -391,11 +568,37 @@ export default function StagePage() {
         />
       );
     }
-    return <PhoneWorkspace state={phone} onInteract={handlePhoneInteract} interactive flash={phoneFlash} />;
-  }, [health, handleHumanTrade, handlePhoneInteract, liveFills, liveMarket, liveRisk, phone, phoneFlash, scenario, tradeFlash, viewMode, wsConnected]);
+    return (
+      <PhoneWorkspace
+        state={effectivePhone}
+        onInteract={handlePhoneInteract}
+        interactive={!replayActive && viewMode === "workspace"}
+        flash={replayActive ? null : phoneFlash}
+      />
+    );
+  }, [
+    effectiveFills,
+    effectiveMarket,
+    effectivePhone,
+    effectiveRisk,
+    effectiveScenario,
+    health,
+    handleHumanTrade,
+    handlePhoneInteract,
+    phoneFlash,
+    replayActive,
+    tradeFlash,
+    viewMode,
+    wsConnected,
+  ]);
 
-  const badgeLabel = killSwitch ? "KILLED · FROZEN" : `LIVE WS · ${health?.dryRun === false ? "LIVE GESTURES" : "DRY_RUN"}`;
-  const badgeCount = displayEvents.length > 0 ? `SEQ #${displayEvents[displayEvents.length - 1]?.seq ?? 0}` : "SEQ #0";
+  const badgeLabel = replayActive
+    ? `REPLAY · ${replay.summary.runId}`
+    : killSwitch
+      ? "KILLED · FROZEN"
+      : `LIVE WS · ${health?.dryRun === false ? "LIVE GESTURES" : "DRY_RUN"}`;
+  const lastDisplayed = displayedEvents.length > 0 ? displayedEvents[displayedEvents.length - 1] : null;
+  const badgeCount = lastDisplayed ? `SEQ #${lastDisplayed.seq}` : "SEQ #0";
 
   const stage = (
     <div className={`sv-stage-fit ${cleanMode ? "sv-stage-fit--clean" : ""}`}>
@@ -403,18 +606,26 @@ export default function StagePage() {
         <div className="sv-stage-grid" aria-hidden="true" />
         <div className="sv-stage-workspace">{stageWorkspace}</div>
         <AgentOverlay
-          events={displayEvents}
-          targets={webTargets}
-          mode="live"
-          frozen={killSwitch}
-          active
-          showRegistryTargets={!cleanMode}
-          emptyMessage={wsConnected ? "Waiting for the first validated AgentEvent…" : "WebSocket offline — cursors frozen, no fallback animation"}
+          events={displayedEvents}
+          targets={replayActive ? [] : webTargets}
+          mode={replayActive ? "replay" : "live"}
+          frozen={!replayActive && killSwitch}
+          active={replayActive || viewMode === "workspace"}
+          showRegistryTargets={!cleanMode && !replayActive}
+          emptyMessage={
+            replayActive
+              ? "No recorded events in this replay."
+              : wsConnected
+                ? "Waiting for the first validated AgentEvent…"
+                : "WebSocket offline — cursors frozen, no fallback animation"
+          }
         />
-        {phoneNotice && scenario === "phone" && viewMode === "workspace" ? <div className="sv-stage-toast">{phoneNotice}</div> : null}
+        {!replayActive && phoneNotice && scenario === "phone" && viewMode === "workspace" ? (
+          <div className="sv-stage-toast">{phoneNotice}</div>
+        ) : null}
         {cleanMode ? (
           <div className="sv-clean-badge" data-clean-badge="true">
-            <span className={`sv-clean-dot ${killSwitch ? "sv-clean-dot--killed" : wsConnected ? "sv-clean-dot--live" : "sv-clean-dot--off"}`} />
+            <span className={`sv-clean-dot ${replayActive ? "sv-clean-dot--live" : killSwitch ? "sv-clean-dot--killed" : wsConnected ? "sv-clean-dot--live" : "sv-clean-dot--off"}`} />
             <span>{badgeLabel}</span>
             <span className="sv-clean-sep">·</span>
             <span>{badgeCount}</span>
@@ -437,10 +648,22 @@ export default function StagePage() {
 
   return (
     <div className={`sv-stage-page ${railCollapsed ? "sv-stage-page--rail-collapsed" : ""}`}>
-      <TopBar connection={connection} health={health} lockHolder={health?.lockHolder ?? null} onKill={handleKill} onResetKill={handleResetKill} />
+      <TopBar connection={connection} health={health} lockHolder={health?.lockHolder ?? null} onKill={handleKill} onResetKill={handleResetKill} replayActive={replayActive} />
 
       <main className="sv-main">
         <aside className="sv-left">
+          {replayActive && replay ? (
+            <section className="sv-panel-block sv-replay-banner">
+              <div className="sv-panel-kicker">REPLAYING RECORDED RUN</div>
+              <div className="sv-replay-runid">{replay.summary.runId}</div>
+              <p className="sv-panel-help">
+                {replay.summary.scenario === "phone" ? "Phone goal" : "Paper trading"} · {replay.summary.goal}
+              </p>
+              <button type="button" className="sv-ghost-btn sv-exit-replay-btn" onClick={exitReplay}>
+                ■ Exit replay · back to live
+              </button>
+            </section>
+          ) : null}
           <section className="sv-panel-block">
             <div className="sv-panel-kicker">STAGE MODE</div>
             <div className="sv-mode-tabs" role="tablist" aria-label="Stage mode">
@@ -475,6 +698,7 @@ export default function StagePage() {
                     role="tab"
                     aria-selected={scenario === "phone"}
                     className={scenario === "phone" ? "is-active" : ""}
+                    disabled={replayActive}
                     onClick={() => switchScenario("phone")}
                   >
                     <IconWifi width={14} height={14} /> Phone Control
@@ -484,6 +708,7 @@ export default function StagePage() {
                     role="tab"
                     aria-selected={scenario === "trading"}
                     className={scenario === "trading" ? "is-active" : ""}
+                    disabled={replayActive}
                     onClick={() => switchScenario("trading")}
                   >
                     <IconShield width={14} height={14} /> Paper Trading
@@ -512,6 +737,7 @@ export default function StagePage() {
                       placeholder="e.g. Open Settings and turn on Wi-Fi"
                       aria-label="Automation goal"
                       maxLength={280}
+                      disabled={replayActive}
                     />
                   </div>
                   <div className="sv-example-chips">
@@ -520,7 +746,7 @@ export default function StagePage() {
                         key={example}
                         type="button"
                         className={`sv-chip ${goalInput === example ? "is-active" : ""}`}
-                        disabled={!wsConnected || killSwitch}
+                        disabled={!wsConnected || killSwitch || replayActive}
                         onClick={() => runGoal(example)}
                         title={killSwitch ? "Reset the kill switch first" : `Run: ${example}`}
                       >
@@ -531,7 +757,7 @@ export default function StagePage() {
                   <button
                     type="button"
                     className="sv-primary-btn"
-                    disabled={!wsConnected || killSwitch || goalInput.trim().length === 0}
+                    disabled={!wsConnected || killSwitch || replayActive || goalInput.trim().length === 0}
                     onClick={() => runGoal()}
                   >
                     <span className="sv-primary-btn-dot" />
@@ -568,10 +794,10 @@ export default function StagePage() {
               <section className="sv-panel-block">
                 <div className="sv-panel-kicker">AUTOMATION</div>
                 <div className="sv-automation-row">
-                  <button type="button" className="sv-ghost-btn" onClick={handleStart} disabled={!wsConnected || killSwitch}>
+                  <button type="button" className="sv-ghost-btn" onClick={handleStart} disabled={!wsConnected || killSwitch || replayActive}>
                     {paused ? "▶ Start" : "▶ Running"}
                   </button>
-                  <button type="button" className="sv-ghost-btn" onClick={handlePause} disabled={!wsConnected || paused || killSwitch}>
+                  <button type="button" className="sv-ghost-btn" onClick={handlePause} disabled={!wsConnected || paused || killSwitch || replayActive}>
                     ❚❚ Pause
                   </button>
                 </div>
@@ -603,6 +829,47 @@ export default function StagePage() {
                 <p className="sv-panel-help">Hides dev panels and frames the 9:16 stage with a live badge + event counter. Press Esc to exit.</p>
               </section>
 
+              <section className="sv-panel-block">
+                <div className="sv-panel-head-row">
+                  <div className="sv-panel-kicker">RECORDED RUNS</div>
+                  <button type="button" className="sv-link-btn" onClick={() => void refreshRuns()} disabled={runsLoading}>
+                    {runsLoading ? "Loading…" : "Refresh"}
+                  </button>
+                </div>
+                {runsError ? <p className="sv-panel-help sv-panel-error">{runsError}</p> : null}
+                {runs.length === 0 && !runsLoading ? (
+                  <p className="sv-panel-help">No recorded sessions yet. Every validated event is appended to NDJSON on the server as it streams.</p>
+                ) : null}
+                <div className="sv-run-list">
+                  {runs.slice(0, 8).map((run) => {
+                    const active = replay?.summary.runId === run.runId;
+                    const loading = replayLoadingId === run.runId;
+                    return (
+                      <button
+                        key={run.runId}
+                        type="button"
+                        className={`sv-run-row ${active ? "is-active" : ""}`}
+                        onClick={() => void startReplay(run.runId)}
+                        disabled={loading}
+                        title={`Replay ${run.runId}: ${run.goal}`}
+                      >
+                        <span className="sv-run-row-top">
+                          <span className={`sv-run-scenario sv-run-scenario--${run.scenario}`}>
+                            {loading ? "LOADING…" : run.scenario}
+                          </span>
+                          <span className="sv-run-time">{formatClock(run.updatedAt)}</span>
+                        </span>
+                        <span className="sv-run-goal">{run.goal}</span>
+                        <span className="sv-run-meta">
+                          {run.eventCount} events · {run.vetoes} vetoes{run.paperFills > 0 ? ` · ${run.paperFills} fills` : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="sv-panel-help">Replay runs from exact recorded seqs only. Space plays/pauses, ←/→ steps, Esc exits.</p>
+              </section>
+
               <section className="sv-panel-block sv-legend">
                 <div className="sv-panel-kicker">AGENTS</div>
                 {AGENT_ROLES.map((role) => {
@@ -631,7 +898,78 @@ export default function StagePage() {
           {controlNote ? <div className="sv-control-note">{controlNote}</div> : null}
         </aside>
 
-        <section className="sv-stage-area" aria-label="Live 9:16 stage">
+        <section
+          className={`sv-stage-area ${replayActive ? "sv-stage-area--replay" : ""}`}
+          aria-label={replayActive ? "Recorded replay stage" : "Live 9:16 stage"}
+        >
+          {replayActive && replay ? (
+            <div className="sv-replay-bar" role="region" aria-label="Replay controls">
+              <div className="sv-replay-bar-head">
+                <span className="sv-replay-tag">REPLAY</span>
+                <span className="sv-replay-goal" title={replay.summary.goal}>
+                  {replay.summary.goal}
+                </span>
+                <span className="sv-replay-run">{replay.summary.runId}</span>
+              </div>
+              <div className="sv-replay-controls">
+                <button
+                  type="button"
+                  className="sv-replay-btn"
+                  onClick={() => replayStep(-1)}
+                  disabled={replay.index <= 0}
+                  title="Previous recorded event (←)"
+                  aria-label="Previous event"
+                >
+                  ◀◀
+                </button>
+                <button
+                  type="button"
+                  className="sv-replay-btn sv-replay-btn--play"
+                  onClick={replayTogglePlay}
+                  title="Play / pause (Space)"
+                  aria-label={replay.playing ? "Pause replay" : "Play replay"}
+                >
+                  {replay.playing ? "❚❚" : "▶"}
+                </button>
+                <button
+                  type="button"
+                  className="sv-replay-btn"
+                  onClick={() => replayStep(1)}
+                  disabled={replay.index >= replay.events.length - 1}
+                  title="Next recorded event (→)"
+                  aria-label="Next event"
+                >
+                  ▶▶
+                </button>
+                <button
+                  type="button"
+                  className="sv-replay-btn sv-replay-btn--speed"
+                  onClick={replayCycleSpeed}
+                  title="Cycle playback speed"
+                  aria-label={`Playback speed ${replay.speed}x`}
+                >
+                  {replay.speed}×
+                </button>
+                <input
+                  className="sv-replay-slider"
+                  type="range"
+                  min={0}
+                  max={Math.max(0, replay.events.length - 1)}
+                  step={1}
+                  value={replay.index}
+                  onChange={(event) => replaySeek(Number(event.target.value))}
+                  aria-label="Scrub recorded events"
+                />
+                <span className="sv-replay-counter">
+                  {replay.index + 1}/{replay.events.length} · SEQ #{replay.events[replay.index]?.seq ?? 0}
+                  {replay.events[replay.index] ? ` · ${formatClock(replay.events[replay.index]!.ts)}` : ""}
+                </span>
+                <button type="button" className="sv-replay-exit" onClick={exitReplay} title="Exit replay (Esc)">
+                  Exit replay
+                </button>
+              </div>
+            </div>
+          ) : null}
           {stage}
         </section>
 
@@ -639,7 +977,9 @@ export default function StagePage() {
           {railCollapsed ? (
             <button type="button" className="sv-rail-expand" onClick={() => setRailCollapsed(false)} title="Show raw event rail">
               <span>EVENTS</span>
-              <span className="sv-rail-expand-count">{events.length > 0 ? `#${events[events.length - 1]?.seq}` : "—"}</span>
+              <span className="sv-rail-expand-count">
+                {displayedEvents.length > 0 ? `#${displayedEvents[displayedEvents.length - 1]?.seq}` : "—"}
+              </span>
               <span aria-hidden="true">«</span>
             </button>
           ) : (
@@ -650,7 +990,12 @@ export default function StagePage() {
                   Collapse »
                 </button>
               </div>
-              <EventRail mode="live" events={events} />
+              <EventRail
+                mode={replayActive ? "replay" : "live"}
+                events={replayActive ? replaySlice : events}
+                selectedEvent={replayActive ? replaySnapshot?.selected ?? null : null}
+                onSelectSeq={replayActive ? replaySelectSeq : undefined}
+              />
             </>
           )}
         </aside>

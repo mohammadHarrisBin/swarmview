@@ -60,7 +60,8 @@ describe("MarketFeed", () => {
     expect(quote.price).toBe(50_000.5);
     expect(quote).toMatchObject({ feed: "binance", simulated: false });
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(String(fetcher.mock.calls[0]?.[0])).toContain("symbol=BTCUSDT");
+    const calls = (fetcher as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(String(calls[0]?.[0])).toContain("symbol=BTCUSDT");
   });
 
   it("falls back to the local walk on HTTP errors, bad payloads and network failures", async () => {
