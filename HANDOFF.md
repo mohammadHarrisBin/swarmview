@@ -13,15 +13,29 @@ The main product is **AI control of an Android phone in any app**: give a goal l
 ## Progress
 
 - [x] Stage 1 — monorepo scaffold, AGENTS.md, shared protocol (`pnpm install`, `pnpm typecheck` pass)
-- [ ] Stage 2 — WebSocket event bus + deterministic dev emitter
-- [ ] Stage 3 — live cursor canvas (web)
-- [ ] Stage 4 — interactive workspace target surface
-- [ ] Stage 5 — scanner + deterministic risk workers
-- [ ] Stage 6 — real analyst LLM worker + heuristic fallback
-- [ ] Stage 7 — single-lock executor + paper ledger + tests
-- [ ] Stage 8 — session recording, replay bar, clean record mode
-- [ ] Stage 9 — native Android overlay bridge (Kotlin; cannot compile without JDK/Android SDK on this machine)
+- [x] Stage 2 — WebSocket event bus + deterministic dev emitter
+- [x] Stage 3 — live cursor canvas (web) — cursors/boxes/ripples/reasoning pills driven only by validated `AgentEvent`s
+- [x] Stage 4 — interactive workspace target surface (simulated phone + optional paper trading)
+- [x] Stage 5 — scanner + deterministic risk workers (phone policy + trading rules)
+- [x] Stage 6 — real analyst LLM worker + heuristic fallback
+- [x] Stage 7 — single-lock executor + paper ledger + tests (`pnpm test`: 85 server + 5 protocol passing)
+- [x] Stage 8 — session recording (NDJSON + `/runs`), replay picker/transport/inspector, clean record mode
+- [x] Stage 9 — native Android overlay bridge (Kotlin/Gradle sources complete; APK **not compiled** here — no JDK/Android SDK; protocol covered by `server/test/bridge.test.ts` with a fake device over WS)
 - [ ] Stage 10 — landing page, waitlist, mode switcher, smoke test, README
+
+### Stage 9 notes (Android overlay bridge)
+
+- `apps/android-overlay/` is a standalone Gradle project (not in the pnpm workspace): `SwarmAccessibilityService.kt` (UI tree scan → `REGISTER_TARGETS`, overlay owner, guarded gesture dispatch), `AgentOverlayView.kt` (non-touchable `TYPE_ACCESSIBILITY_OVERLAY`; cursors/boxes/pills/ripples only from server `AgentEvent`s, no animation loop), `WsBridgeClient.kt` (`/stream?client=android`: `BRIDGE_HELLO`, `BRIDGE_ACK`, `REGISTER_TARGETS`, `BRIDGE_STATE`, `BRIDGE_EXECUTE`, broadcast events, reconnect backoff), `MainActivity.kt` (URL + device DRY_RUN switch default ON + local stop switch + status), manifest/accessibility XML.
+- Device re-checks every guard before a gesture: `role=executor`, message `dryRun=false`/`killSwitch=false`, server state clear (not killed/dry-run/paused, scenario phone), device DRY_RUN off, local stop off, connected, and its own `gestureBusy` mutex. Failures answer `BRIDGE_ACK FAIL` with a reason and never dispatch.
+- Build: JDK 17 + Android SDK 34, Gradle 8.7+ or Android Studio; `apps/android-overlay/README.md` documents build, first run, limitations (`FLAG_SECURE`, one gesture at a time, Android 13+ Restricted Settings).
+- `apps/server/test/bridge.test.ts`: fake Android client connects to a real server on an ephemeral port; verifies `BRIDGE_STATE`, `BRIDGE_EXECUTE` fields/coordinates, `BRIDGE_ACK OK` → `GOAL_DONE`, and that a device reporting `dryRun:true` triggers Risk `VETO` (`NO_BRIDGE`) with zero `BRIDGE_EXECUTE` frames.
+
+### Stage 8 notes (replay)
+
+- Server appends every validated `AgentEvent` to `apps/server/data/runs/<runId>.ndjson`; `GET /runs` lists summaries, `GET /runs/:id` returns `{ run, events }`.
+- `/stage` left column has **Recorded runs**; picking one enters replay: transport bar above the stage (play/pause, step, speed 1×/2×/4×, scrubber, counter), stage + workspace are folded from the recorded slice up to the selected seq only (`snapshotAt`), the right rail switches to the event inspector, and live controls are disabled. Space = play/pause, ←/→ = step, Esc = exit.
+- Entering replay clears live web target registration; exiting re-registers the live workspace.
+- Fixed a race on `SET_GOAL`: the server now clears stale web targets when the simulated phone resets to the launcher, and the web layout key includes the goal-reset seq so it always re-registers fresh targets. Regression test in `engine.test.ts` ("waits for fresh web targets after SET_GOAL").
 
 ## Environment notes
 

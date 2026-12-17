@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SwarmView Overlay</string>
+    <string name="accessibility_service_label">SwarmView Overlay Bridge</string>
+    <string name="accessibility_service_description">Reads the foreground app UI tree for SwarmView agents and draws event-driven cursors, boxes and ripples. Real gestures are dispatched only when DRY_RUN is off on both server and device, the kill switch is clear, and the executor holds the single lock.</string>
+</resources>
