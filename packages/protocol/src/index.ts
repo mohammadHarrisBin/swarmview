@@ -125,6 +125,7 @@ export const RISK_RULE_KINDS = [
   "MAX_STEPS",
   "NO_BRIDGE",
   "LIVE_TRADING_DISABLED",
+  "NO_MARKET_DATA",
 ] as const;
 export const RiskRuleKindSchema = z.enum(RISK_RULE_KINDS);
 export type RiskRuleKind = z.infer<typeof RiskRuleKindSchema>;
@@ -183,6 +184,20 @@ export const AGENT_ACTIONS = [
 ] as const;
 export const AgentActionSchema = z.enum(AGENT_ACTIONS);
 export type AgentAction = z.infer<typeof AgentActionSchema>;
+
+/**
+ * General phone-control proposal actions. TAP and TEXT_INPUT act on a
+ * registered target node; BACK / SCROLL are viewport-level actions; OPEN_APP
+ * launches a package or app target; WAIT / DONE end the current step.
+ */
+export const PHONE_ACTIONS = ["TAP", "SCROLL", "TEXT_INPUT", "BACK", "OPEN_APP", "WAIT", "DONE"] as const;
+export const PhoneActionSchema = z.enum(PHONE_ACTIONS);
+export type PhoneAction = z.infer<typeof PhoneActionSchema>;
+
+/** Actions the server may dispatch to an Android bridge (non-trading phone control). */
+export const BRIDGE_ACTIONS = ["TAP", "SCROLL", "TEXT_INPUT", "BACK", "OPEN_APP"] as const;
+export const BridgeActionSchema = z.enum(BRIDGE_ACTIONS);
+export type BridgeAction = z.infer<typeof BridgeActionSchema>;
 
 /**
  * Exact event contract shared by the server, web UI and Android bridge.
@@ -286,15 +301,55 @@ export const ManualTradeMessageSchema = z.object({
 });
 export type ManualTradeMessage = z.infer<typeof ManualTradeMessageSchema>;
 
+export const AndroidDeviceSchema = z.object({
+  model: z.string().max(120),
+  androidVersion: z.string().max(40),
+  screenWidth: z.number().int().positive(),
+  screenHeight: z.number().int().positive(),
+  packageName: z.string().max(160).optional(),
+  /** Local device switch: when true the bridge draws ripples only and never dispatches gestures. */
+  dryRun: z.boolean().optional(),
+});
+export type AndroidDevice = z.infer<typeof AndroidDeviceSchema>;
+
+/**
+ * Server → Android bridge: request one UI action at a normalized screen
+ * position. TAP clicks (x, y); SCROLL swipes vertically through (x, y);
+ * TEXT_INPUT focuses the node at (x, y) and enters `text`; BACK and OPEN_APP
+ * are dispatched through the accessibility service. The cursor ripple is
+ * always drawn at (x, y).
+ */
+export const BridgeExecuteMessageSchema = z.object({
+  type: z.literal("BRIDGE_EXECUTE"),
+  signalId: z.string().min(1),
+  eventId: z.string().min(1),
+  seq: z.number().int().nonnegative(),
+  /** Always "executor"; the device re-checks this before dispatching. */
+  role: z.literal("executor"),
+  action: BridgeActionSchema,
+  targetId: z.string().min(1),
+  x: NormalizedSchema,
+  y: NormalizedSchema,
+  text: z.string().max(400).optional(),
+  dryRun: z.literal(false),
+  killSwitch: z.literal(false),
+});
+export type BridgeExecuteMessage = z.infer<typeof BridgeExecuteMessageSchema>;
+
+/** Server → Android bridge: current safety switches, pushed on connect and change. */
+export const BridgeStateMessageSchema = z.object({
+  type: z.literal("BRIDGE_STATE"),
+  killSwitch: z.boolean(),
+  dryRun: z.boolean(),
+  scenario: ScenarioSchema,
+  goal: z.string(),
+  paused: z.boolean(),
+});
+export type BridgeStateMessage = z.infer<typeof BridgeStateMessageSchema>;
+
 export const BridgeHelloMessageSchema = z.object({
   type: z.literal("BRIDGE_HELLO"),
-  device: z.object({
-    model: z.string().max(120),
-    androidVersion: z.string().max(40),
-    screenWidth: z.number().int().positive(),
-    screenHeight: z.number().int().positive(),
-    packageName: z.string().max(160).optional(),
-  }),
+  device: AndroidDeviceSchema,
 });
 export type BridgeHelloMessage = z.infer<typeof BridgeHelloMessageSchema>;
 
@@ -329,7 +384,18 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 /* Analyst & risk payload schemas                                             */
 /* -------------------------------------------------------------------------- */
 
-export const ANALYST_ACTIONS = ["BUY", "SELL", "HOLD", "TAP", "WAIT"] as const;
+export const ANALYST_ACTIONS = [
+  "BUY",
+  "SELL",
+  "HOLD",
+  "TAP",
+  "WAIT",
+  "SCROLL",
+  "TEXT_INPUT",
+  "BACK",
+  "OPEN_APP",
+  "DONE",
+] as const;
 export const AnalystActionSchema = z.enum(ANALYST_ACTIONS);
 export type AnalystAction = z.infer<typeof AnalystActionSchema>;
 
@@ -344,6 +410,8 @@ export const AnalystDecisionSchema = z
     sizeUsd: z.number().finite().min(0).max(1_000_000),
     confidence: z.number().finite().min(0).max(1),
     targetId: z.string().trim().min(1).max(160),
+    /** Required for TEXT_INPUT only. */
+    text: z.string().trim().max(400).optional(),
     reason: z
       .string()
       .trim()
@@ -411,6 +479,7 @@ export const HealthResponseSchema = z.object({
   seq: z.number().int().nonnegative(),
   clients: z.number().int().nonnegative(),
   androidBridgeConnected: z.boolean(),
+  androidDevice: AndroidDeviceSchema.nullable().optional(),
   targets: z.object({ web: z.number().int().nonnegative(), android: z.number().int().nonnegative() }),
   llm: z.object({ configured: z.boolean(), driver: DriverModeSchema, model: z.string().nullable() }),
   feed: z.object({ symbol: z.string(), simulated: z.boolean() }),
