@@ -9,6 +9,7 @@ dist/
 !.env.example
 data/runs/
 data/waitlist.jsonl
+apps/server/data/
 coverage/
 apps/android-overlay/.gradle/
 apps/android-overlay/build/

@@ -9,11 +9,15 @@ const server = createSwarmServer({
   dryRun: config.dryRun,
   allowDevEmit: config.allowDevEmit,
   runId: config.runId,
+  dataDir: config.dataDir,
+  llm: config.llm,
+  symbol: config.symbol,
+  simulateFeed: config.simulateFeed,
 });
 
 console.log(`[swarmview] stream: ws://localhost:${config.port}/stream`);
 console.log(`[swarmview] health: http://localhost:${config.port}/health`);
-console.log(`[swarmview] DRY_RUN=${server.state.dryRun}`);
+console.log(`[swarmview] DRY_RUN=${config.dryRun} · analyst=${config.llm.apiKey && config.llm.model ? `llm:${config.llm.model}` : "heuristic"}`);
 
 let closing = false;
 async function shutdown(signal: string): Promise<void> {
