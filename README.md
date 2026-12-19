@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/banner.jpg" alt="SwarmView banner — a glowing globe with agent cards" width="100%" />
+
 # SwarmView
 
 **Give an Android phone a goal. Watch four agents get it done.**
@@ -10,8 +12,9 @@ A local AI agent swarm that reads a phone screen, decides the next step, checks 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
+[![pnpm](https://img.shields.io/badge/pnpm-10-F69220?logo=pnpm&logoColor=white)](https://pnpm.io/)
 
-<img src="docs/screenshots/landing.png" alt="SwarmView landing page" width="100%" />
+⭐ **If SwarmView is useful to you, a star helps more people find it.**
 
 </div>
 
