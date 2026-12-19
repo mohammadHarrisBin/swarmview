@@ -2,7 +2,7 @@
 
 Native Kotlin accessibility service that lets the SwarmView `executor` agent control a real Android phone's foreground UI — with event-driven cursors, target boxes, reasoning pills and ripples drawn on a non-touchable `TYPE_ACCESSIBILITY_OVERLAY`. It is built **separately** from the pnpm workspace (not a pnpm package).
 
-> **Build status:** the Kotlin sources are complete against the protocol in `packages/protocol/src/index.ts`, but this APK has **not been compiled** in the current environment (no JDK / Android SDK installed here). Build it on a machine with JDK 17 + Android SDK 34 (or Android Studio Ladybug+).
+> **Build:** the Gradle wrapper is included. Build the APK on a machine with JDK 17 and Android SDK 34, or open the folder in Android Studio.
 
 ## What it does
 
@@ -39,8 +39,8 @@ Requirements: JDK 17, Android SDK Platform 34 + Build-Tools, Gradle 8.7+ (or And
 ```bash
 cd apps/android-overlay
 # Option A — Android Studio: open the folder, let it sync, Run ▶
-# Option B — CLI (needs a Gradle 8.7+ installation; wrapper jar is not committed):
-gradle assembleDebug
+# Option B — CLI with the Gradle wrapper:
+./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
