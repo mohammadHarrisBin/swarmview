@@ -6,23 +6,28 @@ import {
   summarizeEvent,
   type AgentEvent,
   type AgentRole,
+  type Job,
   type RunSummary,
   type TargetBox,
 } from "@swarmview/protocol";
 import { AgentOverlay } from "../components/AgentOverlay";
+import { AgentsModal } from "../components/AgentsModal";
 import { AndroidBridgePanel } from "../components/AndroidBridgePanel";
+import { ChatPanel } from "../components/ChatPanel";
 import { EventRail } from "../components/EventRail";
+import { JobsModal } from "../components/JobsModal";
 import { IconGear, IconShield, IconWifi, IconWarning } from "../components/Icons";
 import { PhoneWorkspace } from "../components/PhoneWorkspace";
-import { TopBar } from "../components/TopBar";
-import { TradingWorkspace, type RiskBadgeState, type TradingFlash } from "../components/TradingWorkspace";
-import { fetchRun, fetchRuns } from "../lib/api";
+import { RoutinesModal } from "../components/RoutinesModal";
+import { SettingsModal } from "../components/SettingsModal";
+import { SimpleDashboard } from "../components/SimpleDashboard";
+import { TopBar, type DashboardView } from "../components/TopBar";
+import { fetchJobs, fetchRun, fetchRuns } from "../lib/api";
 import {
   INITIAL_PHONE_STATE,
+  resetPhoneForGoal,
   applyPhoneTarget,
-  deriveMarket,
   describePhoneTap,
-  extractTradingFills,
   isPhoneExecute,
   snapshotAt,
   type PhoneState,
@@ -39,12 +44,10 @@ const GOAL_EXAMPLES = [
   "Factory reset the phone",
   "Open Settings",
 ];
-const ORDER_SIZE_USD = 25;
 const REPLAY_SPEEDS = [1, 2, 4] as const;
 const REPLAY_BASE_MS = 760;
 
 type ViewMode = "workspace" | "android";
-type Scenario = "phone" | "trading";
 
 interface PhoneFlash {
   targetId: string;
@@ -59,22 +62,6 @@ interface ReplayState {
   index: number;
   playing: boolean;
   speed: number;
-}
-
-function deriveRiskBadge(events: AgentEvent[]): RiskBadgeState {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i];
-    if (!event) continue;
-    if (event.role === "risk" && event.payload?.scenario === "trading" && typeof event.payload.approved === "boolean") {
-      return {
-        approved: event.payload.approved,
-        reasons: Array.isArray(event.payload.reasons) ? event.payload.reasons.map(String) : [],
-        seq: event.seq,
-        signalId: typeof event.payload.signalId === "string" ? event.payload.signalId : null,
-      };
-    }
-  }
-  return { approved: null, reasons: [], seq: null, signalId: null };
 }
 
 function formatClock(iso: string): string {
@@ -121,14 +108,129 @@ function AndroidBackdrop({
   );
 }
 
+function LiveStatus({
+  events,
+  screen,
+  connected,
+  dryRun,
+  driver,
+  model,
+}: {
+  events: AgentEvent[];
+  screen: string;
+  connected: boolean;
+  dryRun: boolean;
+  driver: "llm" | "heuristic";
+  model: string | null;
+}) {
+  // Only report the current run: start after the last SET_GOAL / START control event.
+  let runStart = 0;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const control = events[i]?.payload?.control;
+    if (control === "SET_GOAL" || control === "START") {
+      runStart = i + 1;
+      break;
+    }
+  }
+  const runEvents = events.slice(runStart);
+  const last = [...runEvents].reverse().find((e) => !e.payload?.control) ?? null;
+  const lastAction = [...runEvents].reverse().find((e) => ["EXECUTE", "PROPOSE", "VETO", "HOLD", "GOAL_DONE", "BACK", "SCROLL", "OPEN_APP"].includes(e.action));
+  const lastIssue = [...runEvents].reverse().find((e) => e.action === "ERROR" || e.action === "VETO" || (e.action === "HOLD" && e.payload?.blocked === true));
+  const lastAnalyst = [...runEvents]
+    .reverse()
+    .find((e) => e.role === "analyst" && e.action !== "STREAM" && (typeof e.payload?.provider === "string" || typeof e.payload?.model === "string"));
+  const analystStepLabel = lastAnalyst
+    ? lastAnalyst.payload?.provider === "llm"
+      ? String(lastAnalyst.payload?.model ?? "LLM")
+      : `built-in heuristic${typeof lastAnalyst.payload?.fallbackReason === "string" ? ` (${lastAnalyst.payload.fallbackReason})` : ""}`
+    : driver === "llm"
+      ? `${model ?? "LLM"} (no step yet)`
+      : "built-in heuristic (no API key)";
+  const roleColor = last ? ROLE_COLORS[last.role] : "#64748B";
+  return (
+    <section className="sv-panel-block sv-live-status" aria-label="Live swarm status">
+      <div className="sv-panel-kicker">LIVE STATUS</div>
+      <div className="sv-live-grid">
+        <div className="sv-live-cell">
+          <span className="sv-live-label">Current step</span>
+          <span className="sv-live-value">{last ? summarizeEvent(last) : connected ? "Waiting for events…" : "Offline"}</span>
+        </div>
+        <div className="sv-live-cell">
+          <span className="sv-live-label">Active agent</span>
+          <span className="sv-live-value" style={{ color: roleColor }}>
+            {last ? ROLE_LABELS[last.role] : "—"}
+          </span>
+        </div>
+        <div className="sv-live-cell">
+          <span className="sv-live-label">Screen state</span>
+          <span className="sv-live-value">{screen}</span>
+        </div>
+        <div className="sv-live-cell">
+          <span className="sv-live-label">Action taken</span>
+          <span className="sv-live-value">
+            {lastAction ? `${lastAction.action}${lastAction.targetId ? ` → ${lastAction.targetId}` : ""}` : "—"}
+          </span>
+        </div>
+      </div>
+      <div className="sv-live-model" title="Model the analyst used for the last step">
+        <span className="sv-live-label">Last step analyst</span>
+        <span className="sv-live-model-value">{analystStepLabel}</span>
+      </div>
+      <div className={`sv-live-log ${lastIssue ? "sv-live-log--warn" : ""}`}>
+        <span className="sv-live-label">{dryRun ? "Status log · DRY_RUN" : "Status log · LIVE"}</span>
+        <span>{lastIssue ? summarizeEvent(lastIssue) : "No errors or vetoes in this run."}</span>
+      </div>
+    </section>
+  );
+}
+
+
+function JobAnalysisBanner() {
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const list = await fetchJobs();
+      if (alive && list) setJobs(list);
+    };
+    void load();
+    const poll = window.setInterval(() => void load(), 3000);
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      alive = false;
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+    };
+  }, []);
+  const active =
+    jobs.find((job) => job.status === "running" && (job.id === "job-main-mt5-trading" || job.jobType === "trade")) ??
+    jobs.find((job) => job.status === "running");
+  if (!active) return null;
+  const nextMs = active.nextRunAt ? Date.parse(active.nextRunAt) : NaN;
+  const countdown = Number.isFinite(nextMs)
+    ? nextMs > nowMs
+      ? `next check in ${Math.ceil((nextMs - nowMs) / 1000)}s`
+      : "checking now…"
+    : "checking now…";
+  return (
+    <div className="sv-job-analysis-banner" role="status" aria-live="polite">
+      <span className="sv-job-analysis-name">{active.name}</span>
+      <span className="sv-job-analysis-result">{active.lastResult?.trim() || "Waiting for the first analysis…"}</span>
+      <span className="sv-job-analysis-countdown">{countdown}</span>
+    </div>
+  );
+}
+
 export default function StagePage() {
   const socket = useSwarmSocket();
-  const { connection, health, events, displayEvents, lastControl, sendCommand, sendRegisterTargets, sendManualTrade } = socket;
+  const { connection, health, events, displayEvents, lastControl, sendCommand, sendRegisterTargets, serverWarning } = socket;
 
+  const [dashboardView, setDashboardView] = useState<DashboardView>("simple");
   const [viewMode, setViewMode] = useState<ViewMode>("workspace");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [cleanMode, setCleanMode] = useState(false);
-  const [goalInput, setGoalInput] = useState(DEFAULT_GOAL);
+  const [goalInput, setGoalInput] = useState("");
   const [controlNote, setControlNote] = useState<string | null>(null);
 
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -141,14 +243,18 @@ export default function StagePage() {
   const phoneRef = useRef<PhoneState>(INITIAL_PHONE_STATE);
   const [phoneFlash, setPhoneFlash] = useState<PhoneFlash | null>(null);
   const [phoneNotice, setPhoneNotice] = useState<string | null>(null);
-  const [tradeFlash, setTradeFlash] = useState<TradingFlash | null>(null);
   const [webTargets, setWebTargets] = useState<TargetBox[]>([]);
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isRoutinesOpen, setIsRoutinesOpen] = useState(false);
+  const [isJobsOpen, setIsJobsOpen] = useState(false);
+  const [jobsEditId, setJobsEditId] = useState<string | null>(null);
+  const [isAgentsOpen, setIsAgentsOpen] = useState(false);
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const seenEventIdsRef = useRef<Set<string>>(new Set());
   const wasRegisteringRef = useRef(false);
 
-  const scenario: Scenario = health?.scenario ?? "phone";
   const killSwitch = health?.killSwitch ?? false;
   const paused = health?.paused ?? false;
   const wsConnected = connection === "connected";
@@ -178,34 +284,26 @@ export default function StagePage() {
     let nextPhone = phoneRef.current;
     let phoneChanged = false;
     let nextPhoneFlash: PhoneFlash | null = null;
-    let nextTradeFlash: TradingFlash | null = null;
     let nextNotice: string | null = null;
 
     for (const event of fresh) {
       const control = event.payload?.control;
       if (control === "SET_GOAL" || (control === "SET_SCENARIO" && event.payload.scenario === "phone")) {
-        nextPhone = INITIAL_PHONE_STATE;
+        nextPhone = resetPhoneForGoal(nextPhone);
         phoneChanged = true;
       }
       if (isPhoneExecute(event) && event.targetId) {
         const before = nextPhone;
-        nextPhone = applyPhoneTarget(nextPhone, event.targetId);
+        const typedText = event.payload?.action === "TEXT_INPUT" && typeof event.payload?.text === "string" ? event.payload.text : undefined;
+        nextPhone = applyPhoneTarget(nextPhone, event.targetId, typedText);
         phoneChanged = true;
         nextPhoneFlash = {
           targetId: event.targetId,
           nonce: Date.now() + event.seq,
           tone: event.targetId === "btn_factory_reset" ? "blocked" : "auto",
         };
-        const description = describePhoneTap(before, event.targetId);
+        const description = typedText !== undefined ? `typed "${typedText}"` : describePhoneTap(before, event.targetId);
         nextNotice = description ? `Executor · ${description}` : `Executor · ${event.targetId}`;
-      }
-      if (event.role === "risk" && event.payload?.scenario === "trading" && typeof event.payload.approved === "boolean") {
-        if (event.payload.approved === false && event.targetId) {
-          nextTradeFlash = { targetId: event.targetId, tone: "vetoed", nonce: Date.now() + event.seq };
-        }
-      }
-      if (event.role === "executor" && event.action === "EXECUTE" && event.payload?.scenario === "trading" && event.targetId) {
-        nextTradeFlash = { targetId: event.targetId, tone: "filled", nonce: Date.now() + event.seq };
       }
     }
 
@@ -214,7 +312,6 @@ export default function StagePage() {
       setPhone(nextPhone);
     }
     if (nextPhoneFlash) setPhoneFlash(nextPhoneFlash);
-    if (nextTradeFlash) setTradeFlash(nextTradeFlash);
     if (nextNotice) setPhoneNotice(nextNotice);
   }, [events]);
 
@@ -223,12 +320,6 @@ export default function StagePage() {
     const timer = window.setTimeout(() => setPhoneFlash(null), 980);
     return () => window.clearTimeout(timer);
   }, [phoneFlash]);
-
-  useEffect(() => {
-    if (!tradeFlash) return;
-    const timer = window.setTimeout(() => setTradeFlash(null), 980);
-    return () => window.clearTimeout(timer);
-  }, [tradeFlash]);
 
   useEffect(() => {
     if (!phoneNotice) return;
@@ -363,14 +454,16 @@ export default function StagePage() {
 
   /* --------------------------- Target registration -------------------------- */
 
-  const registrationEnabled = wsConnected && viewMode === "workspace" && !replayActive;
+  // Simple mode hides the simulated phone but still registers its targets so the
+  // real engine can execute goals from the Simple dashboard.
+  const registrationEnabled = wsConnected && !replayActive && (dashboardView === "simple" || viewMode === "workspace");
   // A new goal resets the simulated phone to the launcher; bumping the layout
   // key forces a fresh REGISTER_TARGETS even if the screen was already the launcher.
   const resetEpoch =
     lastControl && (lastControl.type === "SET_GOAL" || (lastControl.type === "SET_SCENARIO" && lastControl.payload.scenario === "phone"))
       ? lastControl.seq
       : 0;
-  const phoneLayoutKey = `${phone.screen}|${phone.wifi ? 1 : 0}|${phone.bluetooth ? 1 : 0}|${phone.dark ? 1 : 0}|r${resetEpoch}`;
+  const phoneLayoutKey = `${dashboardView}|${phone.screen}|${phone.wifi ? 1 : 0}|${phone.bluetooth ? 1 : 0}|${phone.dark ? 1 : 0}|mt5:${phone.mt5TicketOpen ? 1 : 0}:${phone.mt5ConfirmOpen ? 1 : 0}:${phone.mt5PendingSide ?? ""}:${phone.mt5Volume ?? ""}:${phone.mt5Sl ?? ""}:${phone.mt5Tp ?? ""}:${(phone.mt5Positions ?? []).length}:${phone.mt5LastOrder ?? ""}|r${resetEpoch}`;
 
   const handleTargets = useCallback((targets: TargetBox[]) => setWebTargets(targets), []);
 
@@ -378,8 +471,8 @@ export default function StagePage() {
     frameRef,
     enabled: registrationEnabled,
     connected: wsConnected,
-    screenKey: scenario === "trading" ? "trading" : phone.screen,
-    layoutKey: scenario === "trading" ? "trading" : phoneLayoutKey,
+    screenKey: phone.screen,
+    layoutKey: phoneLayoutKey,
     source: "web",
     sendRegisterTargets,
     onTargets: handleTargets,
@@ -421,16 +514,7 @@ export default function StagePage() {
     return map;
   }, [displayedEvents]);
 
-  const liveMarket = useMemo(() => deriveMarket(events), [events]);
-  const liveFills = useMemo(() => extractTradingFills(events), [events]);
-  const liveRisk = useMemo<RiskBadgeState>(() => deriveRiskBadge(events), [events]);
-  const replayRisk = useMemo<RiskBadgeState>(() => deriveRiskBadge(replaySlice), [replaySlice]);
-
-  const effectiveScenario: Scenario = replay ? (replay.summary.scenario === "trading" ? "trading" : "phone") : scenario;
   const effectivePhone = replaySnapshot ? replaySnapshot.phoneState : phone;
-  const effectiveMarket = replaySnapshot ? replaySnapshot.market : liveMarket;
-  const effectiveFills = replaySnapshot ? replaySnapshot.fills : liveFills;
-  const effectiveRisk = replay ? replayRisk : liveRisk;
 
   /* -------------------------------- Handlers -------------------------------- */
 
@@ -439,7 +523,7 @@ export default function StagePage() {
   const handlePhoneInteract = useCallback((targetId: string) => {
     const before = phoneRef.current;
     const next = applyPhoneTarget(before, targetId);
-    const blocked = targetId === "btn_factory_reset";
+    const blocked = targetId === "btn_factory_reset" || targetId === "app_wallet" || targetId === "app_bank";
     if (next !== before) {
       phoneRef.current = next;
       setPhone(next);
@@ -448,20 +532,6 @@ export default function StagePage() {
     const description = describePhoneTap(before, targetId);
     setPhoneNotice(description ? `You · ${description}` : null);
   }, []);
-
-  const handleHumanTrade = useCallback(
-    (side: "BUY" | "SELL") => {
-      if (!wsConnected) return;
-      const targetId = side === "BUY" ? "btn_buy" : "btn_sell";
-      setTradeFlash({ targetId, tone: "pending", nonce: Date.now() });
-      const sent = sendManualTrade(side, ORDER_SIZE_USD);
-      if (!sent) {
-        setTradeFlash({ targetId, tone: "vetoed", nonce: Date.now() });
-        showNote("Not connected — manual order was not sent.");
-      }
-    },
-    [sendManualTrade, showNote, wsConnected],
-  );
 
   const runGoal = useCallback(
     (goalArg?: string) => {
@@ -477,36 +547,15 @@ export default function StagePage() {
         return;
       }
       if (replayActive) setReplay(null);
-      if (scenario !== "phone") {
-        sendCommand({ type: "SET_SCENARIO", value: "phone" });
-      }
-      phoneRef.current = INITIAL_PHONE_STATE;
-      setPhone(INITIAL_PHONE_STATE);
+      phoneRef.current = resetPhoneForGoal(phoneRef.current);
+      setPhone(phoneRef.current);
       setPhoneFlash(null);
       setPhoneNotice(null);
-      setTradeFlash(null);
       sendCommand({ type: "SET_GOAL", value: goal });
       sendCommand({ type: "START" });
       setControlNote(null);
     },
-    [goalInput, health?.killSwitch, replayActive, scenario, sendCommand, showNote, wsConnected],
-  );
-
-  const switchScenario = useCallback(
-    (next: Scenario) => {
-      if (replayActive) setReplay(null);
-      if (next === scenario) return;
-      if (wsConnected) sendRegisterTargets([], "web", "switching");
-      setWebTargets([]);
-      phoneRef.current = INITIAL_PHONE_STATE;
-      setPhone(INITIAL_PHONE_STATE);
-      setPhoneFlash(null);
-      setPhoneNotice(null);
-      setTradeFlash(null);
-      setControlNote(null);
-      sendCommand({ type: "SET_SCENARIO", value: next });
-    },
-    [replayActive, scenario, sendCommand, sendRegisterTargets, wsConnected],
+    [goalInput, health?.killSwitch, replayActive, sendCommand, showNote, wsConnected],
   );
 
   const switchViewMode = useCallback(
@@ -520,6 +569,15 @@ export default function StagePage() {
     },
     [sendRegisterTargets, viewMode, wsConnected],
   );
+
+  // Deep link from the landing page mode switcher (/stage?mode=android).
+  const deepLinkAppliedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || !wsConnected || !health) return;
+    deepLinkAppliedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("mode") === "android") switchViewMode("android");
+  }, [health, switchViewMode, wsConnected]);
 
   const handleKill = useCallback(() => {
     setPhoneNotice(null);
@@ -543,22 +601,18 @@ export default function StagePage() {
     if (!sendCommand({ type: "PAUSE" })) showNote("WebSocket is offline.");
   }, [sendCommand, showNote]);
 
+  const handleViewChange = useCallback(
+    (next: DashboardView) => {
+      if (next === dashboardView) return;
+      if (next === "simple") setReplay(null);
+      setDashboardView(next);
+    },
+    [dashboardView],
+  );
+
   /* --------------------------------- Render --------------------------------- */
 
   const stageWorkspace = useMemo(() => {
-    if (effectiveScenario === "trading") {
-      return (
-        <TradingWorkspace
-          market={effectiveMarket}
-          fills={effectiveFills}
-          risk={effectiveRisk}
-          orderSizeUsd={ORDER_SIZE_USD}
-          onHumanTrade={handleHumanTrade}
-          interactive={wsConnected && !replayActive}
-          flash={replayActive ? null : tradeFlash}
-        />
-      );
-    }
     if (!replayActive && viewMode === "android") {
       return (
         <AndroidBackdrop
@@ -577,19 +631,12 @@ export default function StagePage() {
       />
     );
   }, [
-    effectiveFills,
-    effectiveMarket,
     effectivePhone,
-    effectiveRisk,
-    effectiveScenario,
     health,
-    handleHumanTrade,
     handlePhoneInteract,
     phoneFlash,
     replayActive,
-    tradeFlash,
     viewMode,
-    wsConnected,
   ]);
 
   const badgeLabel = replayActive
@@ -620,7 +667,7 @@ export default function StagePage() {
                 : "WebSocket offline — cursors frozen, no fallback animation"
           }
         />
-        {!replayActive && phoneNotice && scenario === "phone" && viewMode === "workspace" ? (
+        {!replayActive && phoneNotice && viewMode === "workspace" ? (
           <div className="sv-stage-toast">{phoneNotice}</div>
         ) : null}
         {cleanMode ? (
@@ -647,9 +694,77 @@ export default function StagePage() {
   }
 
   return (
-    <div className={`sv-stage-page ${railCollapsed ? "sv-stage-page--rail-collapsed" : ""}`}>
-      <TopBar connection={connection} health={health} lockHolder={health?.lockHolder ?? null} onKill={handleKill} onResetKill={handleResetKill} replayActive={replayActive} />
+    <div className={`sv-stage-page ${dashboardView === "simple" ? "sv-stage-page--simple" : ""} ${railCollapsed ? "sv-stage-page--rail-collapsed" : ""}`}>
+      <TopBar
+        connection={connection}
+        health={health}
+        lockHolder={health?.lockHolder ?? null}
+        onKill={handleKill}
+        onResetKill={handleResetKill}
+        onResetRun={() => {
+          setGoalInput("");
+          sendCommand({ type: "RESET_RUN" });
+          setControlNote("Run reset to 0 — fresh run ready.");
+        }}
+        replayActive={replayActive}
+        viewMode={dashboardView}
+        onViewChange={handleViewChange}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenRoutines={() => setIsRoutinesOpen(true)}
+        onOpenJobs={() => {
+          setJobsEditId(null);
+          setIsJobsOpen(true);
+        }}
+        onOpenAgents={() => setIsAgentsOpen(true)}
+      />
 
+      {serverWarning ? (
+        <div className="sv-control-note" role="alert" style={{ background: "#FFF4D6", color: "#7A4306", border: "1px solid #B45309", borderLeft: "4px solid #B45309", margin: "8px 16px", padding: "8px 12px", borderRadius: 8 }}>
+          <strong>Stale server warning:</strong> {serverWarning}
+        </div>
+      ) : null}
+
+      {!replayActive ? <JobAnalysisBanner /> : null}
+
+      {dashboardView === "simple" ? (
+        <>
+          <SimpleDashboard
+            wsConnected={wsConnected}
+            health={health}
+            events={events}
+            paused={paused}
+            killSwitch={killSwitch}
+            sendCommand={sendCommand}
+            runGoal={runGoal}
+            onRefreshHealth={() => void socket.refreshHealth()}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenRoutines={() => setIsRoutinesOpen(true)}
+            onOpenJobs={() => {
+              setJobsEditId(null);
+              setIsJobsOpen(true);
+            }}
+            onOpenAgents={() => setIsAgentsOpen(true)}
+            onEditJob={(jobId) => {
+              setJobsEditId(jobId);
+              setIsJobsOpen(true);
+            }}
+            onSwitchAdvanced={() => handleViewChange("advanced")}
+            onOpenPhone={() => {
+              handleViewChange("advanced");
+              switchViewMode("android");
+            }}
+          />
+          <div className="sv-simple-phone-holder" aria-hidden="true">
+            <div className="sv-stage-fit">
+              <div className="sv-stage-frame" ref={frameRef} data-stage-frame="true">
+                <div className="sv-stage-workspace">
+                  <PhoneWorkspace state={phone} onInteract={handlePhoneInteract} interactive={false} flash={null} />
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
       <main className="sv-main">
         <aside className="sv-left">
           {replayActive && replay ? (
@@ -657,7 +772,7 @@ export default function StagePage() {
               <div className="sv-panel-kicker">REPLAYING RECORDED RUN</div>
               <div className="sv-replay-runid">{replay.summary.runId}</div>
               <p className="sv-panel-help">
-                {replay.summary.scenario === "phone" ? "Phone goal" : "Paper trading"} · {replay.summary.goal}
+                Phone goal · {replay.summary.goal}
               </p>
               <button type="button" className="sv-ghost-btn sv-exit-replay-btn" onClick={exitReplay}>
                 ■ Exit replay · back to live
@@ -690,106 +805,45 @@ export default function StagePage() {
 
           {viewMode === "workspace" ? (
             <>
-              <section className="sv-panel-block">
-                <div className="sv-panel-kicker">SCENARIO</div>
-                <div className="sv-scenario-tabs" role="tablist" aria-label="Scenario">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={scenario === "phone"}
-                    className={scenario === "phone" ? "is-active" : ""}
-                    disabled={replayActive}
-                    onClick={() => switchScenario("phone")}
-                  >
-                    <IconWifi width={14} height={14} /> Phone Control
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={scenario === "trading"}
-                    className={scenario === "trading" ? "is-active" : ""}
-                    disabled={replayActive}
-                    onClick={() => switchScenario("trading")}
-                  >
-                    <IconShield width={14} height={14} /> Paper Trading
-                  </button>
+              <LiveStatus
+                events={displayedEvents}
+                screen={effectivePhone.screen}
+                connected={wsConnected}
+                dryRun={health?.dryRun !== false}
+                driver={health?.llm.driver ?? "heuristic"}
+                model={health?.llm.model ?? null}
+              />
+              {health && !replayActive && (health.llm.driver !== "llm" || !health.androidBridgeConnected) ? (
+                <div className="sv-firstrun-line" role="note">
+                  {health.llm.driver !== "llm" && !health.androidBridgeConnected
+                    ? "First run: no API key and no phone connected — add a key in Settings, or use the simulated phone now."
+                    : health.llm.driver !== "llm"
+                      ? "No API key saved — add one in Settings to use the LLM; the built-in heuristic works without it."
+                      : "No phone connected — use the simulated phone here, or connect the Android bridge from the Bridge tab."}
                 </div>
-                <p className="sv-panel-help">
-                  {scenario === "phone"
-                    ? "A simulated phone with real Set-of-Mark targets. Agents read the current screen, propose a tap, risk-check it, then execute in DRY_RUN."
-                    : "Optional paper-only scenario. Real scanner ticks feed the analyst; fills go to the in-memory paper ledger. No exchange keys, ever."}
-                </p>
+              ) : null}
+              <section className="sv-panel-block sv-panel-block--chat">
+                <ChatPanel
+                  events={replayActive ? replaySlice : displayEvents}
+                  goal={replayActive ? replay?.summary.goal ?? goalInput : (health?.goal ?? goalInput)}
+                  onSetGoal={(next) => runGoal(next)}
+                  onStart={handleStart}
+                  onPause={handlePause}
+                  paused={paused}
+                  killSwitch={killSwitch}
+                  dryRun={health?.dryRun !== false}
+                  driverMode={health?.llm.driver ?? "heuristic"}
+                  modelName={health?.llm.model ?? null}
+                  onOpenSettings={() => setIsSettingsOpen(true)}
+                  onOpenRoutines={() => setIsRoutinesOpen(true)}
+                />
+                {health?.goalDone && !killSwitch ? (
+                  <div className="sv-goal-done">
+                    <IconShield width={14} height={14} />
+                    Goal complete: {health.goal}
+                  </div>
+                ) : null}
               </section>
-
-              {scenario === "phone" ? (
-                <section className="sv-panel-block">
-                  <div className="sv-panel-kicker">GOAL</div>
-                  <div className="sv-goal-row">
-                    <IconGear width={15} height={15} />
-                    <input
-                      className="sv-goal-input"
-                      type="text"
-                      value={goalInput}
-                      onChange={(event) => setGoalInput(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") runGoal();
-                      }}
-                      placeholder="e.g. Open Settings and turn on Wi-Fi"
-                      aria-label="Automation goal"
-                      maxLength={280}
-                      disabled={replayActive}
-                    />
-                  </div>
-                  <div className="sv-example-chips">
-                    {GOAL_EXAMPLES.map((example) => (
-                      <button
-                        key={example}
-                        type="button"
-                        className={`sv-chip ${goalInput === example ? "is-active" : ""}`}
-                        disabled={!wsConnected || killSwitch || replayActive}
-                        onClick={() => runGoal(example)}
-                        title={killSwitch ? "Reset the kill switch first" : `Run: ${example}`}
-                      >
-                        {example}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="sv-primary-btn"
-                    disabled={!wsConnected || killSwitch || replayActive || goalInput.trim().length === 0}
-                    onClick={() => runGoal()}
-                  >
-                    <span className="sv-primary-btn-dot" />
-                    Run goal
-                  </button>
-                  {health?.goalDone && !killSwitch ? (
-                    <div className="sv-goal-done">
-                      <IconShield width={14} height={14} />
-                      Goal complete: {health.goal}
-                    </div>
-                  ) : null}
-                </section>
-              ) : (
-                <section className="sv-panel-block">
-                  <div className="sv-panel-kicker">PAPER TRADING</div>
-                  <p className="sv-panel-help">
-                    Scanner streams BTCUSDT ticks, flags short-window moves, and hands signals to the analyst. Risk enforces order caps, cooldown and the kill switch before the executor writes a paper fill.
-                  </p>
-                  <div className="sv-info-row">
-                    <span>Order size</span>
-                    <strong>${ORDER_SIZE_USD.toFixed(2)}</strong>
-                  </div>
-                  <div className="sv-info-row">
-                    <span>Open fills</span>
-                    <strong>{liveFills.length}</strong>
-                  </div>
-                  <div className="sv-info-row">
-                    <span>Feed</span>
-                    <strong>{liveMarket ? (liveMarket.simulated ? "simulated fallback" : liveMarket.feed) : "waiting"}</strong>
-                  </div>
-                </section>
-              )}
 
               <section className="sv-panel-block">
                 <div className="sv-panel-kicker">AUTOMATION</div>
@@ -811,10 +865,6 @@ export default function StagePage() {
                 ) : paused ? (
                   <p className="sv-panel-help">Paused. In-flight work is dropped; Start resumes scanning.</p>
                 ) : null}
-                <div className="sv-info-row">
-                  <span>Scenario</span>
-                  <strong>{scenario}</strong>
-                </div>
                 <div className="sv-info-row">
                   <span>Targets registered</span>
                   <strong>{webTargets.length}</strong>
@@ -861,7 +911,7 @@ export default function StagePage() {
                         </span>
                         <span className="sv-run-goal">{run.goal}</span>
                         <span className="sv-run-meta">
-                          {run.eventCount} events · {run.vetoes} vetoes{run.paperFills > 0 ? ` · ${run.paperFills} fills` : ""}
+                          {run.eventCount} events · {run.vetoes} vetoes
                         </span>
                       </button>
                     );
@@ -892,6 +942,7 @@ export default function StagePage() {
               health={health}
               connection={connection}
               onSetDryRun={(value) => sendCommand({ type: "SET_DRY_RUN", value })}
+              onResetKill={handleResetKill}
             />
           )}
 
@@ -1000,6 +1051,31 @@ export default function StagePage() {
           )}
         </aside>
       </main>
+      )}
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        onSettingsSaved={() => {
+          void socket.refreshHealth();
+        }}
+      />
+      <RoutinesModal
+        isOpen={isRoutinesOpen}
+        onClose={() => setIsRoutinesOpen(false)}
+        onRunRoutine={(routine) => runGoal(routine.goal)}
+        llmConfigured={health?.llm.driver === "llm"}
+      />
+      <JobsModal
+        isOpen={isJobsOpen}
+        onClose={() => {
+          setIsJobsOpen(false);
+          setJobsEditId(null);
+        }}
+        llmConfigured={health?.llm.driver === "llm"}
+        initialEditJobId={jobsEditId}
+      />
+      <AgentsModal isOpen={isAgentsOpen} onClose={() => setIsAgentsOpen(false)} analystModel={health?.llm.model ?? null} />
     </div>
   );
 }

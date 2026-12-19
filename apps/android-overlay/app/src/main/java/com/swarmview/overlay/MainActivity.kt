@@ -7,6 +7,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -18,21 +20,64 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 /**
- * Setup and safety panel for the SwarmView overlay bridge.
+ * One-tap connection screen for the SwarmView overlay bridge.
  *
- * Everything here writes SharedPreferences only. The accessibility service owns
- * the WebSocket, the overlay and the guarded gesture dispatch; this activity
- * just edits the server URL and the two local safety switches (device DRY_RUN
- * and local stop), then asks the service to reload them.
+ * Flow: if Accessibility is off, one big button opens the Accessibility
+ * settings. Otherwise the big Connect button finds the computer with UDP
+ * discovery on the local Wi-Fi (or uses the typed URL), saves it, starts the
+ * bridge and shows a plain-language status. The manual URL field, the local
+ * safety switches and the detailed bridge status stay available below.
  */
 class MainActivity : Activity() {
     private lateinit var wsUrlInput: EditText
     private lateinit var deviceDryRunSwitch: Switch
     private lateinit var localStopSwitch: Switch
-    private lateinit var serviceStatus: TextView
+    private lateinit var dryRunWarning: TextView
+    private lateinit var statusTitle: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var primaryButton: Button
+    private lateinit var secondaryButton: Button
+    private lateinit var accessibilityHint: TextView
     private lateinit var bridgeStatus: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var busy = false
+    private var waitingForConnection = false
+    private var connectDeadline = 0L
+    private var connectUrl = ""
+    private var connectTargetHost = ""
+    private var autoConnectTried = false
+    private var connected = false
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val service = SwarmAccessibilityService.instance
+            if (service?.isBridgeConnected() == true) {
+                waitingForConnection = false
+                busy = false
+                connected = true
+                setStatus("Connected", safetyDetail(), COLOR_OK)
+                if (!service.isOverlayReady()) {
+                    setStatus("Connected · overlay not attached", "Accessibility is on but the overlay view is not attached. Re-enable SwarmView Overlay in Accessibility settings.", COLOR_WARN)
+                }
+                updateButtons()
+                return
+            }
+            if (System.currentTimeMillis() >= connectDeadline) {
+                waitingForConnection = false
+                busy = false
+                onConnectFailed()
+                return
+            }
+            handler.postDelayed(this, 250L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,44 +89,50 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#05070B"))
         }
 
-        root.addView(
-            label("SWARMVIEW OVERLAY BRIDGE", 13f, "#00E5FF", bold = true),
+        root.addView(label("SWARMVIEW", 22f, "#00E5FF", bold = true))
+        root.addView(label("Connect your phone in one tap.", 13f, "#9FB0C8"))
+
+        root.addView(spacer(16))
+
+        // Status card
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setBackgroundColor(Color.parseColor("#0D1420"))
+        }
+        statusTitle = label("", 21f, "#E7EDF6", bold = true)
+        statusDetail = label("", 13.5f, "#9FB0C8")
+        card.addView(statusTitle)
+        card.addView(statusDetail)
+        root.addView(card, matchWidth(topMargin = 0))
+
+        root.addView(spacer(14))
+
+        accessibilityHint = label(
+            "Accessibility is off. Tap the big button below and turn on SwarmView Overlay, then come back here.",
+            13f,
+            "#FFD600",
         )
+        root.addView(accessibilityHint)
+
+        primaryButton = bigButton("Connect") { onPrimaryClick() }
+        root.addView(primaryButton, matchWidth(topMargin = 12))
+
+        secondaryButton = ghostButton("Find my computer again") { startConnect(useTypedUrl = false, forceSearch = true) }
+        root.addView(secondaryButton, matchWidth(topMargin = 8))
+
+        root.addView(spacer(22))
+
+        root.addView(label("SERVER ADDRESS (OPTIONAL)", 11f, "#00E676", bold = true))
         root.addView(
             label(
-                "Foreground phone control for the executor agent. The device re-checks every safety condition before any gesture: role=executor, dryRun=false, killSwitch=false, server not paused/killed, device dry-run off, local stop off, and its own single-gesture mutex.",
-                12f,
-                "#9FB0C8",
-            ),
-        )
-
-        root.addView(spacer(18))
-
-        root.addView(label("1 · ACCESSIBILITY SERVICE", 11f, "#00E676", bold = true))
-        serviceStatus = label("", 12f, "#E7EDF6")
-        root.addView(serviceStatus)
-        root.addView(
-            button("Open accessibility settings") {
-                try {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                } catch (_: Exception) {
-                    // Device without a settings activity: nothing else to open.
-                }
-            },
-        )
-
-        root.addView(spacer(18))
-
-        root.addView(label("2 · SERVER", 11f, "#00E676", bold = true))
-        root.addView(
-            label(
-                "WebSocket endpoint. Emulator loopback to your computer is ws://10.0.2.2:8787/stream?client=android — use your computer's LAN IP for a physical phone.",
+                "Leave this empty. The app finds the computer by itself when both are on the same Wi-Fi. Type an address only if you want to set it yourself.",
                 12f,
                 "#9FB0C8",
             ),
         )
         wsUrlInput = EditText(this).apply {
-            setText(prefs.getString(SwarmAccessibilityService.PREF_WS_URL, SwarmAccessibilityService.DEFAULT_WS_URL))
+            hint = "ws://192.168.1.10:8787"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#E7EDF6"))
             setHintTextColor(Color.parseColor("#5B6B82"))
@@ -93,20 +144,21 @@ class MainActivity : Activity() {
         root.addView(wsUrlInput, matchWidth())
         root.addView(
             label(
-                "Accepted forms: host:port, http://host:port or a full ws(s):// URL. /stream?client=android is appended automatically.",
+                "The address the app saved last time is kept here after a connect. Edit it and tap Connect to use your own address.",
                 11f,
                 "#5B6B82",
             ),
         )
 
-        root.addView(spacer(18))
+        root.addView(spacer(22))
 
-        root.addView(label("3 · LOCAL SAFETY SWITCHES", 11f, "#00E676", bold = true))
+        root.addView(label("LOCAL SAFETY SWITCHES", 11f, "#00E676", bold = true))
         deviceDryRunSwitch = Switch(this).apply {
             text = "Device DRY_RUN — draw ripples only, never dispatch gestures (default ON)"
             textSize = 12f
             setTextColor(Color.parseColor("#E7EDF6"))
             isChecked = prefs.getBoolean(SwarmAccessibilityService.PREF_DEVICE_DRY_RUN, true)
+            setOnCheckedChangeListener { _, _ -> saveSwitches() }
         }
         root.addView(deviceDryRunSwitch, matchWidth())
         localStopSwitch = Switch(this).apply {
@@ -114,28 +166,16 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextColor(Color.parseColor("#E7EDF6"))
             isChecked = prefs.getBoolean(SwarmAccessibilityService.PREF_LOCAL_STOP, false)
+            setOnCheckedChangeListener { _, _ -> saveSwitches() }
         }
         root.addView(localStopSwitch, matchWidth())
+        dryRunWarning = label("", 12f, "#FFB020", bold = true)
+        root.addView(dryRunWarning)
 
-        root.addView(
-            button("Save & reconnect bridge") {
-                val normalized = SwarmAccessibilityService.normalizeWsUrl(wsUrlInput.text.toString())
-                wsUrlInput.setText(normalized)
-                getSharedPreferences(SwarmAccessibilityService.PREFS, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(SwarmAccessibilityService.PREF_WS_URL, normalized)
-                    .putBoolean(SwarmAccessibilityService.PREF_DEVICE_DRY_RUN, deviceDryRunSwitch.isChecked)
-                    .putBoolean(SwarmAccessibilityService.PREF_LOCAL_STOP, localStopSwitch.isChecked)
-                    .apply()
-                SwarmAccessibilityService.instance?.reloadPrefs()
-                refreshStatus()
-            },
-        )
+        root.addView(spacer(22))
 
-        root.addView(spacer(18))
-
-        root.addView(label("4 · BRIDGE STATUS", 11f, "#00E676", bold = true))
-        bridgeStatus = label("", 12f, "#E7EDF6")
+        root.addView(label("BRIDGE STATUS", 11f, "#00E676", bold = true))
+        bridgeStatus = label("", 12f, "#9FB0C8")
         root.addView(bridgeStatus)
         root.addView(
             label(
@@ -155,12 +195,29 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         SwarmAccessibilityService.instance?.onStatus = { status ->
-            runOnUiThread {
-                bridgeStatus.text = status
+            runOnUiThread { onServiceStatus(status) }
+        }
+        val service = SwarmAccessibilityService.instance
+        connected = service?.isBridgeConnected() == true
+        if (connected) {
+            setStatus("Connected", safetyDetail(), COLOR_OK)
+        } else if (!busy && !waitingForConnection) {
+            val saved = savedUrl()
+            if (wsUrlInput.text.isNullOrBlank() && saved != null) wsUrlInput.setText(saved)
+            if (isAccessibilityServiceEnabled()) {
+                setStatus("Not connected", "Tap Connect. The app finds this computer by itself and keeps retrying if the server restarts.", COLOR_IDLE)
+            } else {
+                setStatus("Accessibility is off", "Tap Turn on Accessibility below. Turn on SwarmView Overlay in the list, then come back.", COLOR_WARN)
             }
         }
-        refreshStatus()
-        bridgeStatus.text = SwarmAccessibilityService.instance?.statusText() ?: "Service not running — enable the accessibility service above."
+        updateButtons()
+        refreshBridgeStatus()
+
+        // Auto-connect on first launch when a saved address exists or discovery can run.
+        if (!autoConnectTried && isAccessibilityServiceEnabled() && !connected && !busy) {
+            autoConnectTried = true
+            startConnect(useTypedUrl = false, forceSearch = false)
+        }
     }
 
     override fun onPause() {
@@ -168,16 +225,224 @@ class MainActivity : Activity() {
         SwarmAccessibilityService.instance?.onStatus = null
     }
 
-    private fun refreshStatus() {
-        val enabled = isAccessibilityServiceEnabled()
-        serviceStatus.text = if (enabled) {
-            "Enabled — overlay and UI-tree scanner are running."
-        } else {
-            "Not enabled — turn on SwarmView Overlay Bridge in accessibility settings, then return here."
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        worker.shutdownNow()
+    }
+
+    private fun onPrimaryClick() {
+        if (!isAccessibilityServiceEnabled()) {
+            openAccessibilitySettings()
+            return
         }
-        serviceStatus.setTextColor(Color.parseColor(if (enabled) "#00E676" else "#FFD600"))
+        if (connected) {
+            setStatus("Connecting…", "Reconnecting to the computer.", COLOR_IDLE)
+            startConnect(useTypedUrl = false, forceSearch = false)
+        } else {
+            startConnect(useTypedUrl = true, forceSearch = false)
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Exception) {
+            setStatus("Cannot open settings", "Open Android Settings > Accessibility > SwarmView Overlay and turn it on.", COLOR_WARN)
+        }
+    }
+
+    /**
+     * Find the computer, save the address, start the bridge and wait for it.
+     * @param useTypedUrl true when the user typed an address different from the saved one.
+     * @param forceSearch true for the "Find my computer again" button: skip the saved address.
+     */
+    private fun startConnect(useTypedUrl: Boolean, forceSearch: Boolean) {
+        if (busy) return
+        if (!isAccessibilityServiceEnabled()) {
+            updateButtons()
+            return
+        }
+        busy = true
+        waitingForConnection = false
+        handler.removeCallbacks(pollRunnable)
+        updateButtons()
+
+        val typedRaw = wsUrlInput.text.toString().trim()
+        val saved = savedUrl()
+        val typed = if (useTypedUrl && typedRaw.isNotBlank() && typedRaw != saved) SwarmAccessibilityService.normalizeWsUrl(typedRaw) else null
+        val emulator = Discovery.isEmulator()
+
+        setStatus("Looking for computer…", if (typed != null) "Using the address you typed." else "Searching your Wi-Fi. This takes a few seconds.", COLOR_IDLE)
+
+        worker.execute {
+            var target: String? = null
+            var host = ""
+            var foundTitle: String? = null
+
+            if (typed != null) {
+                target = typed
+                host = Discovery.hostOf(typed) ?: typed
+            } else {
+                val found = Discovery.findComputer()
+                if (found != null) {
+                    target = found.wsUrl
+                    host = found.host
+                    foundTitle = if (emulator) "Found computer (emulator)" else "Found $host"
+                } else if (emulator) {
+                    target = Discovery.EMULATOR_FALLBACK
+                    host = "10.0.2.2"
+                    foundTitle = "Emulator: trying 10.0.2.2"
+                } else if (!forceSearch && saved != null) {
+                    target = saved
+                    host = Discovery.hostOf(saved) ?: saved
+                }
+            }
+
+            val resolved = target
+            if (resolved == null) {
+                runOnUiThread {
+                    busy = false
+                    connected = false
+                    setStatus(
+                        "No computer found",
+                        "1. Check that the phone and the computer use the same Wi-Fi.\n2. Check that the SwarmView server runs on the computer.\n3. On Windows, allow SwarmView Server in the firewall (private network).\nThen tap Connect again.",
+                        COLOR_WARN,
+                    )
+                    updateButtons()
+                }
+                return@execute
+            }
+
+            val normalized = SwarmAccessibilityService.normalizeWsUrl(resolved)
+            getSharedPreferences(SwarmAccessibilityService.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SwarmAccessibilityService.PREF_WS_URL, normalized)
+                .apply()
+
+            runOnUiThread {
+                wsUrlInput.setText(normalized)
+                setStatus(
+                    foundTitle ?: "Connecting to $host…",
+                    "Computer: $host · port ${Discovery.portOf(normalized) ?: Discovery.DEFAULT_PORT}",
+                    COLOR_IDLE,
+                )
+                connectUrl = normalized
+                connectTargetHost = host
+                connectDeadline = System.currentTimeMillis() + 9000L
+                waitingForConnection = true
+                SwarmAccessibilityService.instance?.reloadPrefs()
+                handler.postDelayed(pollRunnable, 300L)
+            }
+        }
+    }
+
+    private fun onConnectFailed() {
+        connected = false
+        val host = connectTargetHost.ifBlank { Discovery.hostOf(connectUrl) ?: connectUrl }
+        val port = Discovery.portOf(connectUrl) ?: Discovery.DEFAULT_PORT
         val service = SwarmAccessibilityService.instance
-        bridgeStatus.text = service?.statusText() ?: "Service not running — enable the accessibility service above."
+        if (service == null) {
+            setStatus(
+                "Not connected",
+                "The Accessibility service is not running. Tap Turn on Accessibility, turn SwarmView Overlay off and on, then tap Connect.",
+                COLOR_WARN,
+            )
+        } else {
+            setStatus(
+                "Could not connect to $host",
+                "1. Check that the SwarmView server runs on the computer.\n2. On Windows, allow SwarmView Server in the firewall (private network) for port $port.\n3. Check that the phone and the computer use the same Wi-Fi.\nThen tap Connect again.",
+                COLOR_WARN,
+            )
+        }
+        updateButtons()
+    }
+
+    private fun onServiceStatus(status: String) {
+        val nowConnected = SwarmAccessibilityService.instance?.isBridgeConnected() == true
+        val wasConnected = connected
+        connected = nowConnected
+        refreshBridgeStatus()
+        if (nowConnected && waitingForConnection) {
+            waitingForConnection = false
+            busy = false
+            handler.removeCallbacks(pollRunnable)
+            setStatus("Connected", safetyDetail(), COLOR_OK)
+            updateButtons()
+        } else if (nowConnected && !wasConnected && !busy) {
+            setStatus("Connected", safetyDetail(), COLOR_OK)
+            updateButtons()
+        } else if (!nowConnected && wasConnected && !busy && !waitingForConnection) {
+            setStatus("Reconnecting…", "The connection dropped. The app tries again by itself and also searches your Wi-Fi for the computer.", COLOR_WARN)
+            updateButtons()
+        }
+    }
+
+    private fun safetyDetail(): String {
+        val service = SwarmAccessibilityService.instance
+        val status = service?.statusText() ?: "Bridge connected"
+        return status.removePrefix("Connected · ")
+    }
+
+    private fun updateButtons() {
+        val enabled = isAccessibilityServiceEnabled()
+        accessibilityHint.visibility = if (enabled) View.GONE else View.VISIBLE
+        if (!enabled) {
+            primaryButton.text = "Turn on Accessibility"
+            primaryButton.setBackgroundColor(Color.parseColor("#FFD600"))
+            primaryButton.setTextColor(Color.parseColor("#05070B"))
+            primaryButton.isEnabled = true
+            secondaryButton.visibility = View.GONE
+            return
+        }
+        secondaryButton.visibility = if (connected || busy) View.GONE else View.VISIBLE
+        primaryButton.isEnabled = !busy
+        primaryButton.text = when {
+            busy -> "Working…"
+            connected -> "Reconnect"
+            else -> "Connect"
+        }
+        primaryButton.setBackgroundColor(Color.parseColor(if (busy) "#1E293B" else "#00E5FF"))
+        primaryButton.setTextColor(Color.parseColor(if (busy) "#9FB0C8" else "#05070B"))
+    }
+
+    private fun refreshBridgeStatus() {
+        val service = SwarmAccessibilityService.instance
+        bridgeStatus.text = when {
+            service != null -> service.statusText()
+            isAccessibilityServiceEnabled() -> "Accessibility is on. The bridge starts when you tap Connect."
+            else -> "Accessibility is off — the bridge is not running."
+        }
+        val dry = deviceDryRunSwitch.isChecked
+        val stop = localStopSwitch.isChecked
+        dryRunWarning.text = when {
+            dry && stop -> "Device DRY_RUN is ON and Local stop is ON. This phone will not tap anything. Turn both OFF for real taps."
+            dry -> "Device DRY_RUN is ON. This phone only draws ripples and never taps. Turn it OFF for real taps."
+            stop -> "Local stop is ON. This phone rejects every gesture. Turn it OFF for real taps."
+            else -> "Device DRY_RUN is OFF and Local stop is OFF. This phone can tap when the server allows it."
+        }
+        dryRunWarning.setTextColor(Color.parseColor(if (dry || stop) "#FFB020" else "#00E676"))
+    }
+
+    private fun saveSwitches() {
+        getSharedPreferences(SwarmAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(SwarmAccessibilityService.PREF_DEVICE_DRY_RUN, deviceDryRunSwitch.isChecked)
+            .putBoolean(SwarmAccessibilityService.PREF_LOCAL_STOP, localStopSwitch.isChecked)
+            .apply()
+        SwarmAccessibilityService.instance?.reloadPrefs()
+        refreshBridgeStatus()
+        if (connected) setStatus("Connected", safetyDetail(), COLOR_OK)
+    }
+
+    private fun savedUrl(): String? =
+        getSharedPreferences(SwarmAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .getString(SwarmAccessibilityService.PREF_WS_URL, null)
+
+    private fun setStatus(title: String, detail: String, colorHex: String) {
+        statusTitle.text = title
+        statusTitle.setTextColor(Color.parseColor(colorHex))
+        statusDetail.text = detail
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -185,7 +450,7 @@ class MainActivity : Activity() {
         val enabled = Settings.Secure.getString(
             contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ) ?: return false
+        ) ?: return SwarmAccessibilityService.instance != null
         val splitter = android.text.TextUtils.SimpleStringSplitter(':')
         splitter.setString(enabled)
         while (splitter.hasNext()) {
@@ -200,23 +465,40 @@ class MainActivity : Activity() {
             this.text = text
             textSize = sizeSp
             setTextColor(Color.parseColor(colorHex))
-            if (bold) typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            if (bold) typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setLineSpacing(0f, 1.15f)
             setPadding(0, dp(4), 0, dp(4))
         }
 
-    private fun button(text: String, onClick: () -> Unit): Button =
+    private fun bigButton(text: String, onClick: () -> Unit): Button =
         Button(this).apply {
             this.text = text
-            textSize = 13f
+            textSize = 19f
             isAllCaps = false
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#05070B"))
             setBackgroundColor(Color.parseColor("#00E5FF"))
+            minHeight = dp(56)
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) }
+            )
+        }
+
+    private fun ghostButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#00E5FF"))
+            setBackgroundColor(Color.parseColor("#0D1420"))
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
         }
 
     private fun spacer(heightDp: Int): View =
@@ -224,12 +506,18 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
         }
 
-    private fun matchWidth(): LinearLayout.LayoutParams =
+    private fun matchWidth(topMargin: Int = 6): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(6) }
+        ).apply { this.topMargin = dp(topMargin) }
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val COLOR_OK = "#00E676"
+        const val COLOR_WARN = "#FFD600"
+        const val COLOR_IDLE = "#E7EDF6"
+    }
 }

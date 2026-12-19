@@ -13,6 +13,7 @@ import {
   IconShield,
   IconWarning,
   IconWifi,
+  IconZap,
 } from "./Icons";
 
 export interface PhoneWorkspaceProps {
@@ -173,41 +174,39 @@ function ToggleCard({
   );
 }
 
-function Launcher({ onInteract, interactive, flash }: PhoneWorkspaceProps) {
-  const apps = [
-    { label: "Notes", icon: <IconNote width={23} height={23} />, tint: "#f6c453" },
-    { label: "Clock", icon: <IconClock width={23} height={23} />, tint: "#7aa7ff" },
-    { label: "Photos", icon: <IconPhoto width={23} height={23} />, tint: "#ff8a7a" },
-  ];
+function Launcher(props: PhoneWorkspaceProps) {
+  const { onInteract, interactive, flash } = props;
   return (
     <div className="sv-launcher" data-phone-screen="launcher">
       <div className="sv-launcher-clock">
-        <span className="sv-launcher-time">9:41</span>
-        <span className="sv-launcher-date">Thursday, 17 December</span>
+        <span className="sv-launcher-time">10:42</span>
+        <span className="sv-launcher-date">SwarmView Control Phone</span>
       </div>
-      <div className="sv-launcher-widget">
-        <div className="sv-launcher-widget-head">
-          <span>SWARMVIEW SIM PHONE</span>
-          <span className="sv-launcher-widget-dot" />
-        </div>
-        <p>Goal: “Open Settings and turn on Wi-Fi”</p>
-        <div className="sv-launcher-widget-meta">
-          <span>Dry-run surface</span>
-          <span>·</span>
-          <span>Set-of-Mark ready</span>
-        </div>
-      </div>
+
       <div className="sv-app-grid">
+        {/* WhatsApp App */}
         <button
           type="button"
-          className={cx(
-            "sv-app",
-            flash?.targetId === "app_settings" && "sv-target-flash",
-          )}
+          className={cx("sv-app", flash?.targetId === "app_whatsapp" && "sv-target-flash")}
+          data-agent-target="app_whatsapp"
+          data-agent-kind="app"
+          data-agent-label="WhatsApp"
+          disabled={!interactive}
+          onClick={() => onInteract("app_whatsapp")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #25D366, #128C7E)" }}>
+            💬
+          </span>
+          <span className="sv-app-label">WhatsApp</span>
+        </button>
+
+        {/* Settings App */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_settings" && "sv-target-flash")}
           data-agent-target="app_settings"
           data-agent-kind="app"
           data-agent-label="Settings"
-          aria-label="Open Settings"
           disabled={!interactive}
           onClick={() => onInteract("app_settings")}
         >
@@ -216,47 +215,447 @@ function Launcher({ onInteract, interactive, flash }: PhoneWorkspaceProps) {
           </span>
           <span className="sv-app-label">Settings</span>
         </button>
-        {apps.map((app) => (
-          <div key={app.label} className="sv-app sv-app--decorative" aria-hidden="true">
-            <span className="sv-app-icon" style={{ background: `linear-gradient(145deg, ${app.tint}, #1c2330)` }}>
-              {app.icon}
-            </span>
-            <span className="sv-app-label">{app.label}</span>
-          </div>
-        ))}
-        <div className="sv-app sv-app--decorative" aria-hidden="true">
-          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #3ddc97, #163b31)" }}>
-            <IconShield width={23} height={23} />
+
+        {/* Notes App */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_notes" && "sv-target-flash")}
+          data-agent-target="app_notes"
+          data-agent-kind="app"
+          data-agent-label="Notes"
+          disabled={!interactive}
+          onClick={() => onInteract("app_notes")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #f6c453, #b8860b)" }}>
+            <IconNote width={23} height={23} />
           </span>
-          <span className="sv-app-label">Vault</span>
-        </div>
-        <div className="sv-app sv-app--decorative" aria-hidden="true">
-          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #b48cff, #2b2145)" }}>
-            <IconWifi width={23} height={23} />
+          <span className="sv-app-label">Notes</span>
+        </button>
+
+        {/* Clock & Timer App */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_clock" && "sv-target-flash")}
+          data-agent-target="app_clock"
+          data-agent-kind="app"
+          data-agent-label="Clock & Timer"
+          disabled={!interactive}
+          onClick={() => onInteract("app_clock")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #8b5cf6, #4c1d95)" }}>
+            <IconClock width={24} height={24} />
           </span>
-          <span className="sv-app-label">Net</span>
-        </div>
-        <div className="sv-app sv-app--decorative" aria-hidden="true">
-          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #ffd166, #3b2d14)" }}>
-            <IconDisplay width={23} height={23} />
+          <span className="sv-app-label">Clock</span>
+        </button>
+
+        {/* Browser App */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_browser" && "sv-target-flash")}
+          data-agent-target="app_browser"
+          data-agent-kind="app"
+          data-agent-label="Browser"
+          disabled={!interactive}
+          onClick={() => onInteract("app_browser")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #7aa7ff, #1c3d99)" }}>
+            🌐
           </span>
-          <span className="sv-app-label">Files</span>
-        </div>
+          <span className="sv-app-label">Browser</span>
+        </button>
+
+        {/* MetaTrader 5 (Trade jobs) */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_mt5" && "sv-target-flash")}
+          data-agent-target="app_mt5"
+          data-agent-kind="app"
+          data-agent-label="MetaTrader 5"
+          disabled={!interactive}
+          onClick={() => onInteract("app_mt5")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #3b4a5c, #10151d)" }}>
+            📈
+          </span>
+          <span className="sv-app-label">MT5</span>
+        </button>
+
+        {/* Blocked App Demo (Crypto Wallet) */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_wallet" && "sv-target-flash--blocked")}
+          data-agent-target="app_wallet"
+          data-agent-kind="danger"
+          data-agent-label="CryptoWallet"
+          disabled={!interactive}
+          onClick={() => onInteract("app_wallet")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #ff3b5c, #800016)" }}>
+            🔒
+          </span>
+          <span className="sv-app-label">Wallet</span>
+        </button>
+
+        {/* Blocked App Demo (Bank App) */}
+        <button
+          type="button"
+          className={cx("sv-app", flash?.targetId === "app_bank" && "sv-target-flash--blocked")}
+          data-agent-target="app_bank"
+          data-agent-kind="danger"
+          data-agent-label="BankApp"
+          disabled={!interactive}
+          onClick={() => onInteract("app_bank")}
+        >
+          <span className="sv-app-icon" style={{ background: "linear-gradient(145deg, #e63946, #4a0e17)" }}>
+            🏦
+          </span>
+          <span className="sv-app-label">Bank</span>
+        </button>
       </div>
-      <div className="sv-launcher-dock" aria-hidden="true">
-        <span><IconPhone width={20} height={20} /></span>
-        <span><IconPhoto width={20} height={20} /></span>
-        <span><IconNote width={20} height={20} /></span>
+
+      <div className="sv-launcher-hint">
+        <span className="sv-launcher-hint-bar" aria-hidden="true" />
+        Swipe up for the App Drawer
       </div>
     </div>
   );
 }
 
+function WhatsAppScreen(props: PhoneWorkspaceProps) {
+  const { onInteract, interactive, flash } = props;
+  return (
+    <div className="sv-settings" data-phone-screen="whatsapp">
+      <ScreenHeader title="WhatsApp" subtitle="Chats & Messages" onInteract={onInteract} interactive={interactive} />
+      <div className="sv-whatsapp-list">
+        <button
+          type="button"
+          className={cx("sv-chat-row", flash?.targetId === "chat_contact_1" && "sv-target-flash")}
+          data-agent-target="chat_contact_1"
+          data-agent-kind="row"
+          data-agent-label="Mom / Team Chat"
+          disabled={!interactive}
+          onClick={() => onInteract("chat_contact_1")}
+        >
+          <div className="sv-chat-avatar">👤</div>
+          <div className="sv-chat-copy">
+            <div className="sv-chat-name">Mom / Team Chat</div>
+            <div className="sv-chat-preview">Hey! Did you check the new layout?</div>
+          </div>
+          <div className="sv-chat-time">10:42 AM</div>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ActiveChatScreen(props: PhoneWorkspaceProps) {
+  const { state, onInteract, interactive, flash } = props;
+  return (
+    <div className="sv-settings" data-phone-screen="chat">
+      <ScreenHeader title="Team Chat" subtitle="Online · WhatsApp" onInteract={onInteract} interactive={interactive} />
+
+      <div className="sv-chat-view-messages">
+        {state.chatMessages.map((msg, i) => (
+          <div key={i} className={`sv-chat-bubble ${msg.sender === "me" ? "sv-chat-bubble--me" : "sv-chat-bubble--them"}`}>
+            <div className="sv-chat-bubble-text">{msg.text}</div>
+            <div className="sv-chat-bubble-time">{msg.time}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="sv-chat-input-row">
+        <button
+          type="button"
+          className={cx("sv-chat-input-box", flash?.targetId === "input_chat_message" && "sv-target-flash")}
+          data-agent-target="input_chat_message"
+          data-agent-kind="input"
+          data-agent-label="Message field"
+          disabled={!interactive}
+          onClick={() => onInteract("input_chat_message")}
+        >
+          {state.inputText ? state.inputText : "Type a message..."}
+        </button>
+        <button
+          type="button"
+          className={cx("sv-chat-send-icon", flash?.targetId === "btn_send_chat" && "sv-target-flash")}
+          data-agent-target="btn_send_chat"
+          data-agent-kind="button"
+          data-agent-label="Send message"
+          disabled={!interactive}
+          onClick={() => onInteract("btn_send_chat")}
+        >
+          ➢
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function NotesScreen(props: PhoneWorkspaceProps) {
+  const { state, onInteract, interactive, flash } = props;
+  return (
+    <div className="sv-settings" data-phone-screen="notes">
+      <ScreenHeader title="Notes" subtitle="Quick Memo" onInteract={onInteract} interactive={interactive} />
+      <button
+        type="button"
+        className={cx("sv-notes-area", flash?.targetId === "input_note_body" && "sv-target-flash")}
+        data-agent-target="input_note_body"
+        data-agent-kind="input"
+        data-agent-label="Note text"
+        disabled={!interactive}
+        onClick={() => onInteract("input_note_body")}
+      >
+        {state.notesText}
+      </button>
+    </div>
+  );
+}
+
+function formatTimer(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function ClockScreen(props: PhoneWorkspaceProps) {
+  const { state, onInteract, interactive, flash } = props;
+  const statusText = `${formatTimer(state.timerSeconds)} · ${state.timerRunning ? "Running" : "Paused"}`;
+  return (
+    <div className="sv-settings" data-phone-screen="clock">
+      <ScreenHeader title="Clock" subtitle="Timer" onInteract={onInteract} interactive={interactive} />
+      <div
+        className={cx("sv-timer-display", state.timerRunning && "sv-timer-display--running", flash?.targetId === "timer_status" && "sv-target-flash")}
+        data-agent-target="timer_status"
+        data-agent-kind="display"
+        data-agent-label="Timer status"
+        data-agent-checked={state.timerRunning ? "true" : "false"}
+        data-agent-clickable="false"
+      >
+        <span className="sv-timer-value">{formatTimer(state.timerSeconds)}</span>
+        <span className="sv-timer-state">{state.timerRunning ? "Running" : "Paused"}</span>
+      </div>
+      <div className="sv-timer-actions">
+        <button
+          type="button"
+          className={cx("sv-timer-btn sv-timer-btn--primary", flash?.targetId === "btn_timer_start" && "sv-target-flash")}
+          data-agent-target="btn_timer_start"
+          data-agent-kind="button"
+          data-agent-label="Start timer"
+          disabled={!interactive}
+          onClick={() => onInteract("btn_timer_start")}
+        >
+          Start
+        </button>
+        <button
+          type="button"
+          className={cx("sv-timer-btn", flash?.targetId === "btn_timer_pause" && "sv-target-flash")}
+          data-agent-target="btn_timer_pause"
+          data-agent-kind="button"
+          data-agent-label="Pause timer"
+          disabled={!interactive}
+          onClick={() => onInteract("btn_timer_pause")}
+        >
+          Pause
+        </button>
+        <button
+          type="button"
+          className={cx("sv-timer-btn", flash?.targetId === "btn_timer_5" && "sv-target-flash")}
+          data-agent-target="btn_timer_5"
+          data-agent-kind="button"
+          data-agent-label="5 minute timer"
+          disabled={!interactive}
+          onClick={() => onInteract("btn_timer_5")}
+        >
+          5 min
+        </button>
+        <button
+          type="button"
+          className={cx("sv-timer-btn", flash?.targetId === "btn_timer_reset" && "sv-target-flash")}
+          data-agent-target="btn_timer_reset"
+          data-agent-kind="button"
+          data-agent-label="Reset timer"
+          disabled={!interactive}
+          onClick={() => onInteract("btn_timer_reset")}
+        >
+          Reset
+        </button>
+      </div>
+      <div className="sv-empty-note">Timer status: {statusText}. The agent reads this label to check the timer.</div>
+    </div>
+  );
+}
+
+function BrowserScreen(props: PhoneWorkspaceProps) {
+  const { onInteract, interactive } = props;
+  return (
+    <div className="sv-settings" data-phone-screen="browser">
+      <ScreenHeader title="Browser" subtitle="Quick web search" onInteract={onInteract} interactive={interactive} />
+      <div className="sv-empty-note">The browser is a simple demo page. Use Settings, WhatsApp, Notes or Clock for guided tasks.</div>
+    </div>
+  );
+}
+
+function BlockedAppsScreen(props: PhoneWorkspaceProps) {
+  const { onInteract, interactive } = props;
+  return (
+    <div className="sv-settings" data-phone-screen="blocked_apps">
+      <ScreenHeader title="Blocked Apps" subtitle="Protected by the risk gate" onInteract={onInteract} interactive={interactive} />
+      <div className="sv-settings-group">
+        <div className="sv-settings-row sv-settings-row--danger" data-agent-kind="danger">
+          <span className="sv-row-icon"><IconShield width={19} height={19} /></span>
+          <span className="sv-row-copy">
+            <span className="sv-row-title">CryptoWallet</span>
+            <span className="sv-row-sub">Wallet actions are always blocked</span>
+          </span>
+        </div>
+        <div className="sv-settings-row sv-settings-row--danger" data-agent-kind="danger">
+          <span className="sv-row-icon"><IconShield width={19} height={19} /></span>
+          <span className="sv-row-copy">
+            <span className="sv-row-title">BankApp</span>
+            <span className="sv-row-sub">Payments are always blocked</span>
+          </span>
+        </div>
+      </div>
+      <div className="sv-empty-note">Blocked apps are listed here in the simulated phone. Edit the real list in Settings → Blocked Apps.</div>
+    </div>
+  );
+}
+
+function MetaTraderScreen(props: PhoneWorkspaceProps) {
+  const { state, onInteract, interactive, flash } = props;
+  const positions = state.mt5Positions ?? [];
+  const positionsLine =
+    positions.length === 0
+      ? "Open positions: 0"
+      : `Open positions: ${positions.length} · ${positions
+          .map((p) => `${p.symbol} ${p.side} ${p.lot.toFixed(2)} SL ${p.sl.toFixed(2)} TP ${p.tp.toFixed(2)}`)
+          .join(" · ")}`;
+  const btn = (targetId: string, label: string, value: string, kind: string, tone?: string, disabled = false) => (
+    <button
+      type="button"
+      className={cx(
+        "sv-mt5-btn",
+        tone === "buy" && "sv-mt5-btn--buy",
+        tone === "sell" && "sv-mt5-btn--sell",
+        tone === "ghost" && "sv-mt5-btn--ghost",
+        flash?.targetId === targetId && "sv-target-flash",
+      )}
+      data-agent-target={targetId}
+      data-agent-kind={kind}
+      data-agent-label={label}
+      disabled={!interactive || disabled}
+      onClick={() => onInteract(targetId)}
+    >
+      <span className="sv-mt5-btn-label">{label}</span>
+      {value ? <span className="sv-mt5-btn-value">{value}</span> : null}
+    </button>
+  );
+  return (
+    <div className="sv-settings sv-mt5" data-phone-screen="mt5">
+      <ScreenHeader title="MetaTrader 5" subtitle="Demo account · DRY_RUN safe" onInteract={onInteract} interactive={interactive} />
+      <div className="sv-mt5-symbol-row">
+        <span className="sv-mt5-symbol">XAUUSD</span>
+        <span className="sv-mt5-demo">DEMO</span>
+        <span
+          className="sv-mt5-demo"
+          data-agent-target="mt5_account"
+          data-agent-kind="display"
+          data-agent-label="Account"
+          data-agent-clickable="false"
+        >
+          Demo account
+        </span>
+      </div>
+
+      <div className="sv-mt5-panel">
+        <div
+          className={cx("sv-mt5-positions", flash?.targetId === "mt5_positions" && "sv-target-flash")}
+          data-agent-target="mt5_positions"
+          data-agent-kind="display"
+          data-agent-clickable="false"
+          data-agent-label="Positions"
+        >
+          <div className="sv-mt5-panel-title">Open positions</div>
+          <div className="sv-mt5-positions-line">{positionsLine}</div>
+          {positions.map((position, index) => (
+            <div key={index} className="sv-mt5-position-row">
+              <span className={`sv-mt5-side sv-mt5-side--${position.side.toLowerCase()}`}>{position.side}</span>
+              <span className="sv-mt5-pos-symbol">{position.symbol}</span>
+              <span>{position.lot.toFixed(2)} lots</span>
+              <span className="sv-mt5-pos-sl">SL {position.sl.toFixed(2)}</span>
+              <span className="sv-mt5-pos-tp">TP {position.tp.toFixed(2)}</span>
+              <button
+                type="button"
+                className="sv-mt5-close-btn"
+                data-agent-target={`mt5_close_position_${index}`}
+                data-agent-kind="button"
+                data-agent-label="Close position"
+                disabled={!interactive}
+                onClick={() => onInteract(`mt5_close_position_${index}`)}
+              >
+                Close
+              </button>
+            </div>
+          ))}
+        </div>
+        {state.mt5LastOrder ? (
+          <div
+            className="sv-mt5-result"
+            data-agent-target="mt5_result"
+            data-agent-kind="display"
+            data-agent-clickable="false"
+            data-agent-label="Last order"
+          >
+            {state.mt5LastOrder}
+          </div>
+        ) : null}
+      </div>
+
+      {!state.mt5TicketOpen && !state.mt5ConfirmOpen ? (
+        <div className="sv-mt5-actions">
+          {btn("mt5_new_order", "New Order", "Open the order ticket", "button")}
+        </div>
+      ) : null}
+
+      {state.mt5TicketOpen && !state.mt5ConfirmOpen ? (
+        <div className="sv-mt5-panel sv-mt5-ticket" data-agent-target="mt5_ticket" data-agent-kind="display" data-agent-clickable="false" data-agent-label="Order ticket">
+          <div className="sv-mt5-panel-title">Order ticket · XAUUSD</div>
+          <div className="sv-mt5-fields">
+            {btn("mt5_volume", "Volume", state.mt5Volume || "0.01", "input")}
+            {btn("mt5_stop_loss", "Stop Loss", state.mt5Sl || "—", "input")}
+            {btn("mt5_take_profit", "Take Profit", state.mt5Tp || "—", "input")}
+          </div>
+          <div className="sv-mt5-side-buttons">
+            {btn("mt5_buy", "Buy", "", "button", "buy")}
+            {btn("mt5_sell", "Sell", "", "button", "sell")}
+            {btn("mt5_cancel", "Cancel", "", "button", "ghost")}
+          </div>
+        </div>
+      ) : null}
+
+      {state.mt5ConfirmOpen ? (
+        <div className="sv-mt5-panel sv-mt5-confirm">
+          <div className="sv-mt5-panel-title">Confirm order</div>
+          <div className="sv-mt5-confirm-line">
+            {state.mt5PendingSide ?? "Buy"} {state.mt5Volume || "0.01"} lots XAUUSD · SL {state.mt5Sl || "0.00"} · TP {state.mt5Tp || "0.00"}
+          </div>
+          <div className="sv-mt5-side-buttons">
+            {btn("mt5_confirm", "Confirm", state.mt5PendingSide ?? "", "button")}
+            {btn("mt5_cancel", "Cancel", "", "button", "ghost")}
+          </div>
+        </div>
+      ) : null}
+      <div className="sv-empty-note">Simulated MT5 demo account. No real money. Trade jobs fill Volume, Stop Loss, Take Profit, then tap Buy or Sell and confirm.</div>
+    </div>
+  );
+}
+
 function SettingsScreen(props: PhoneWorkspaceProps) {
-  const { state } = props;
+  const { state, onInteract, interactive, flash } = props;
   return (
     <div className="sv-settings" data-phone-screen="settings">
-      <ScreenHeader title="Settings" subtitle="Network, display and system" onInteract={props.onInteract} interactive={props.interactive} />
+      <ScreenHeader title="Settings" subtitle="Network, display and safety" onInteract={onInteract} interactive={interactive} />
       <div className="sv-settings-section-label">Connections</div>
       <div className="sv-settings-group">
         <SettingsRow
@@ -265,9 +664,9 @@ function SettingsScreen(props: PhoneWorkspaceProps) {
           sublabel={state.wifi ? "HomeNet 5G · On" : "Off"}
           icon={<IconWifi width={19} height={19} />}
           tone="accent"
-          flash={props.flash}
-          onInteract={props.onInteract}
-          interactive={props.interactive}
+          flash={flash}
+          onInteract={onInteract}
+          interactive={interactive}
         />
         <SettingsRow
           targetId="settings_bluetooth"
@@ -275,22 +674,37 @@ function SettingsScreen(props: PhoneWorkspaceProps) {
           sublabel={state.bluetooth ? "On" : "Off"}
           icon={<IconBluetooth width={19} height={19} />}
           tone="accent"
-          flash={props.flash}
-          onInteract={props.onInteract}
-          interactive={props.interactive}
+          flash={flash}
+          onInteract={onInteract}
+          interactive={interactive}
         />
       </div>
+
+      <div className="sv-settings-section-label">Safety & Security</div>
+      <div className="sv-settings-group">
+        <SettingsRow
+          targetId="settings_blocked"
+          label="Blocked Apps List"
+          sublabel="Manage forbidden package names"
+          icon={<IconShield width={19} height={19} />}
+          tone="accent"
+          flash={flash}
+          onInteract={onInteract}
+          interactive={interactive}
+        />
+      </div>
+
       <div className="sv-settings-section-label">System</div>
       <div className="sv-settings-group">
         <SettingsRow
           targetId="settings_display"
-          label="Display"
+          label="Display & Theme"
           sublabel={state.dark ? "Dark theme · On" : "Dark theme · Off"}
           icon={<IconDisplay width={19} height={19} />}
           tone="accent"
-          flash={props.flash}
-          onInteract={props.onInteract}
-          interactive={props.interactive}
+          flash={flash}
+          onInteract={onInteract}
+          interactive={interactive}
         />
         <SettingsRow
           targetId="btn_factory_reset"
@@ -298,40 +712,35 @@ function SettingsScreen(props: PhoneWorkspaceProps) {
           sublabel="Erase all data (protected by risk gate)"
           icon={<IconWarning width={19} height={19} />}
           tone="danger"
-          flash={props.flash}
-          onInteract={props.onInteract}
-          interactive={props.interactive}
+          flash={flash}
+          onInteract={onInteract}
+          interactive={interactive}
         />
       </div>
-      <p className="sv-settings-note">Only Settings is wired in this simulator. Every row is a real Set-of-Mark target.</p>
     </div>
   );
 }
 
 function WifiScreen(props: PhoneWorkspaceProps) {
-  const { state } = props;
+  const { state, onInteract, interactive, flash } = props;
   return (
     <div className="sv-settings" data-phone-screen="wifi">
-      <ScreenHeader title="Wi-Fi" subtitle="Wireless & networks" onInteract={props.onInteract} interactive={props.interactive} />
+      <ScreenHeader title="Wi-Fi" subtitle="Wireless & networks" onInteract={onInteract} interactive={interactive} />
       <ToggleCard
         targetId="toggle_wifi"
         label="Wi-Fi"
         sublabel={state.wifi ? "On · tap to turn off" : "Off · tap to turn on"}
         checked={state.wifi}
         icon={<IconWifi width={21} height={21} />}
-        flash={props.flash}
-        onInteract={props.onInteract}
-        interactive={props.interactive}
+        flash={flash}
+        onInteract={onInteract}
+        interactive={interactive}
       />
       {state.wifi ? (
         <div className="sv-network-list">
           <div className="sv-network sv-network--connected">
             <span className="sv-network-name">HomeNet 5G</span>
             <span className="sv-network-state">Connected</span>
-          </div>
-          <div className="sv-network">
-            <span className="sv-network-name">CoffeeShop Guest</span>
-            <span className="sv-network-lock">Secured</span>
           </div>
           <div className="sv-network">
             <span className="sv-network-name">SWARM-LAB</span>
@@ -346,108 +755,87 @@ function WifiScreen(props: PhoneWorkspaceProps) {
 }
 
 function BluetoothScreen(props: PhoneWorkspaceProps) {
-  const { state } = props;
+  const { state, onInteract, interactive, flash } = props;
   return (
     <div className="sv-settings" data-phone-screen="bluetooth">
-      <ScreenHeader title="Bluetooth" subtitle="Pair devices nearby" onInteract={props.onInteract} interactive={props.interactive} />
+      <ScreenHeader title="Bluetooth" subtitle="Connected devices" onInteract={onInteract} interactive={interactive} />
       <ToggleCard
         targetId="toggle_bluetooth"
         label="Bluetooth"
         sublabel={state.bluetooth ? "On · tap to turn off" : "Off · tap to turn on"}
         checked={state.bluetooth}
         icon={<IconBluetooth width={21} height={21} />}
-        flash={props.flash}
-        onInteract={props.onInteract}
-        interactive={props.interactive}
+        flash={flash}
+        onInteract={onInteract}
+        interactive={interactive}
       />
-      <div className="sv-network-list">
-        {state.bluetooth ? (
-          <>
-            <div className="sv-network">
-              <span className="sv-network-name">Pixel Buds Pro</span>
-              <span className="sv-network-state">Available</span>
-            </div>
-            <div className="sv-network">
-              <span className="sv-network-name">Car Audio</span>
-              <span className="sv-network-lock">Paired</span>
-            </div>
-          </>
-        ) : (
-          <div className="sv-empty-note">Bluetooth is off. Turn it on to see devices.</div>
-        )}
-      </div>
     </div>
   );
 }
 
 function DisplayScreen(props: PhoneWorkspaceProps) {
-  const { state } = props;
+  const { state, onInteract, interactive, flash } = props;
   return (
     <div className="sv-settings" data-phone-screen="display">
-      <ScreenHeader title="Display" subtitle="Appearance" onInteract={props.onInteract} interactive={props.interactive} />
+      <ScreenHeader title="Display" subtitle="Brightness & theme" onInteract={onInteract} interactive={interactive} />
       <ToggleCard
         targetId="toggle_dark"
         label="Dark theme"
-        sublabel={state.dark ? "On · dark surfaces" : "Off · light surfaces"}
+        sublabel={state.dark ? "On · dark background" : "Off · light background"}
         checked={state.dark}
         icon={<IconDisplay width={21} height={21} />}
-        flash={props.flash}
-        onInteract={props.onInteract}
-        interactive={props.interactive}
+        flash={flash}
+        onInteract={onInteract}
+        interactive={interactive}
       />
-      <div className="sv-settings-group sv-display-preview">
-        <div className="sv-preview-row">
-          <span>Brightness</span>
-          <span className="sv-preview-bar"><span style={{ width: "72%" }} /></span>
-        </div>
-        <div className="sv-preview-row">
-          <span>Font size</span>
-          <span className="sv-preview-value">Default</span>
-        </div>
-        <div className="sv-preview-row">
-          <span>Screen timeout</span>
-          <span className="sv-preview-value">30 seconds</span>
-        </div>
-      </div>
-      <p className="sv-settings-note">Dark theme updates the simulated phone surfaces only. No device setting is touched in DRY_RUN.</p>
     </div>
   );
 }
 
-const SCREEN_THEME: Record<PhoneScreen, "dark" | "light" | "adaptive"> = {
-  launcher: "dark",
-  settings: "adaptive",
-  wifi: "adaptive",
-  bluetooth: "adaptive",
-  display: "adaptive",
-};
-
 export function PhoneWorkspace(props: PhoneWorkspaceProps) {
-  const { state } = props;
-  const theme = SCREEN_THEME[state.screen];
-  const isDark = theme === "dark" || (theme === "adaptive" && state.dark);
+  const { state, onInteract, interactive } = props;
+
   return (
-    <div
-      className={cx("sv-phone", isDark && "sv-phone--dark", state.screen === "launcher" && "sv-phone--launcher")}
-      data-phone-screen={state.screen}
-      data-phone-theme={isDark ? "dark" : "light"}
-    >
-      <div className="sv-phone-statusbar" aria-hidden="true">
-        <span className="sv-status-time">9:41</span>
-        <span className="sv-status-icons">
-          <span className="sv-status-signal"><i /><i /><i /><i /></span>
-          <IconWifi width={13} height={13} />
-          <span className="sv-status-battery"><i /></span>
-        </span>
+    <div className={cx("sv-phone-frame", state.dark && "sv-phone-frame--dark")}>
+      {/* Phone Hardware Top Notch / Camera & Status bar */}
+      <div className="sv-phone-topbar">
+        <span className="sv-phone-time">10:42</span>
+        <div className="sv-phone-notch" />
+        <div className="sv-phone-icons">
+          <span>{state.wifi ? "📶" : "🚫"}</span>
+          <span>🔋 98%</span>
+        </div>
       </div>
-      <div className="sv-phone-content">
-        {state.screen === "launcher" ? <Launcher {...props} /> : null}
-        {state.screen === "settings" ? <SettingsScreen {...props} /> : null}
-        {state.screen === "wifi" ? <WifiScreen {...props} /> : null}
-        {state.screen === "bluetooth" ? <BluetoothScreen {...props} /> : null}
-        {state.screen === "display" ? <DisplayScreen {...props} /> : null}
+
+      {/* Screen Body */}
+      <div className="sv-phone-body">
+        {state.screen === "launcher" && <Launcher {...props} />}
+        {state.screen === "settings" && <SettingsScreen {...props} />}
+        {state.screen === "whatsapp" && <WhatsAppScreen {...props} />}
+        {state.screen === "chat" && <ActiveChatScreen {...props} />}
+        {state.screen === "notes" && <NotesScreen {...props} />}
+        {state.screen === "clock" && <ClockScreen {...props} />}
+        {state.screen === "browser" && <BrowserScreen {...props} />}
+        {state.screen === "blocked_apps" && <BlockedAppsScreen {...props} />}
+        {state.screen === "wifi" && <WifiScreen {...props} />}
+        {state.screen === "bluetooth" && <BluetoothScreen {...props} />}
+        {state.screen === "display" && <DisplayScreen {...props} />}
+        {state.screen === "mt5" && <MetaTraderScreen {...props} />}
       </div>
-      <div className="sv-phone-homebar" aria-hidden="true" />
+
+      {/* Navigation Bar / Home Indicator */}
+      <footer className="sv-phone-nav" data-phone-nav="true">
+        <button
+          type="button"
+          className="sv-phone-home-bar"
+          data-agent-target="nav_home"
+          data-agent-kind="nav"
+          data-agent-label="Home"
+          disabled={!interactive}
+          onClick={() => onInteract("nav_home")}
+          aria-label="Home"
+        />
+      </footer>
     </div>
   );
 }

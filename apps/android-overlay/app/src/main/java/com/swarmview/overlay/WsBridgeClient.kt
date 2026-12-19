@@ -18,6 +18,8 @@ data class ServerBridgeState(
     val scenario: String = "phone",
     val goal: String = "",
     val paused: Boolean = true,
+    val blockedApps: List<String> = emptyList(),
+    val fastMode: Boolean = true,
 )
 
 /** Server -> device live action request (protocol: BridgeExecuteMessage). */
@@ -31,6 +33,7 @@ data class BridgeExecute(
     val x: Float,
     val y: Float,
     val text: String?,
+    val direction: String,
     val dryRun: Boolean,
     val killSwitch: Boolean,
 )
@@ -47,6 +50,7 @@ data class OverlayEvent(
     val box: FloatArray?,
     val reasoning: String?,
     val targetId: String?,
+    val lockHolder: String? = null,
 )
 
 interface BridgeListener {
@@ -87,11 +91,18 @@ class WsBridgeClient(
     private var manualClose = false
 
     @Volatile
+    private var opened = false
+
+    @Volatile
     private var reconnectAttempts = 0
 
-    private var reconnectRunnable: Runnable? = null
+    @Volatile
+    private var lastFrameAt = 0L
 
-    fun isConnected(): Boolean = socket != null
+    private var reconnectRunnable: Runnable? = null
+    private var watchdogRunning = false
+
+    fun isConnected(): Boolean = opened && socket != null
 
     fun connect(url: String) {
         manualClose = false
@@ -101,6 +112,7 @@ class WsBridgeClient(
         reconnectRunnable = null
         val previous = socket
         socket = null
+        opened = false
         previous?.close(1000, "reconnect")
         open(url)
     }
@@ -111,6 +123,7 @@ class WsBridgeClient(
         reconnectRunnable = null
         val previous = socket
         socket = null
+        opened = false
         previous?.close(1000, "client_closed")
         main.post { listener.onConnectionChanged(false, "disconnected") }
     }
@@ -128,14 +141,22 @@ class WsBridgeClient(
         val ws = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (socket == null) socket = webSocket
-                if (webSocket !== socket) return
+                if (webSocket !== socket) {
+                    // A newer connection replaced this one: close the stale socket.
+                    webSocket.close(1000, "stale")
+                    return
+                }
+                opened = true
                 reconnectAttempts = 0
+                lastFrameAt = System.currentTimeMillis()
+                startWatchdog()
                 sendOn(webSocket, helloProvider())
                 main.post { listener.onConnectionChanged(true, "connected") }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (webSocket !== socket) return
+                lastFrameAt = System.currentTimeMillis()
                 handleFrame(text)
             }
 
@@ -146,6 +167,7 @@ class WsBridgeClient(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket == null || webSocket === socket) {
                     socket = null
+                    opened = false
                     main.post { listener.onConnectionChanged(false, "closed:$code") }
                     scheduleReconnect()
                 }
@@ -154,6 +176,7 @@ class WsBridgeClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (socket == null || webSocket === socket) {
                     socket = null
+                    opened = false
                     Log.w(TAG, "ws failure: ${t.message}")
                     main.post { listener.onConnectionChanged(false, t.message ?: "failure") }
                     scheduleReconnect()
@@ -161,6 +184,36 @@ class WsBridgeClient(
             }
         })
         socket = ws
+    }
+
+    /** Drops a half-open Wi-Fi socket when the server heartbeat stops for 20 s. */
+    private fun startWatchdog() {
+        if (watchdogRunning) return
+        watchdogRunning = true
+        val check = object : Runnable {
+            override fun run() {
+                if (manualClose) {
+                    watchdogRunning = false
+                    return
+                }
+                if (opened && System.currentTimeMillis() - lastFrameAt > HEARTBEAT_TIMEOUT_MS) {
+                    Log.w(TAG, "heartbeat timeout, reconnecting")
+                    val ws = socket
+                    socket = null
+                    opened = false
+                    main.post { listener.onConnectionChanged(false, "heartbeat_timeout") }
+                    try {
+                        ws?.cancel()
+                    } catch (_: Exception) {
+                        // onFailure normally schedules the reconnect; do it here too if not.
+                    }
+                    scheduleReconnect()
+                }
+                if (!manualClose) main.postDelayed(this, WATCHDOG_INTERVAL_MS)
+                else watchdogRunning = false
+            }
+        }
+        main.postDelayed(check, WATCHDOG_INTERVAL_MS)
     }
 
     private fun scheduleReconnect() {
@@ -190,6 +243,10 @@ class WsBridgeClient(
         } ?: return
 
         when (json.optString("type")) {
+            "BRIDGE_PING" -> {
+                send(JSONObject().put("type", "BRIDGE_PONG").put("ts", System.currentTimeMillis()))
+            }
+
             "BRIDGE_STATE" -> {
                 val state = ServerBridgeState(
                     killSwitch = json.optBoolean("killSwitch", true),
@@ -197,6 +254,8 @@ class WsBridgeClient(
                     scenario = json.optString("scenario", "phone"),
                     goal = json.optString("goal", ""),
                     paused = json.optBoolean("paused", true),
+                    blockedApps = parseStringList(json.optJSONArray("blockedApps")),
+                    fastMode = json.optBoolean("fastMode", true),
                 )
                 main.post { listener.onBridgeState(state) }
             }
@@ -209,9 +268,10 @@ class WsBridgeClient(
                     role = json.optString("role"),
                     action = json.optString("action"),
                     targetId = json.optString("targetId"),
-                    x = json.optDouble("x", 0.5).toFloat(),
-                    y = json.optDouble("y", 0.5).toFloat(),
+                    x = optUnitFloat(json, "x"),
+                    y = optUnitFloat(json, "y"),
                     text = if (json.has("text") && !json.isNull("text")) json.optString("text") else null,
+                    direction = json.optString("direction", "up"),
                     dryRun = json.optBoolean("dryRun", true),
                     killSwitch = json.optBoolean("killSwitch", true),
                 )
@@ -236,28 +296,45 @@ class WsBridgeClient(
                     role = json.optString("role"),
                     color = json.optString("color", "#00E5FF"),
                     action = json.optString("action"),
-                    x = json.optDouble("x", 0.5).toFloat(),
-                    y = json.optDouble("y", 0.5).toFloat(),
+                    x = optUnitFloat(json, "x"),
+                    y = optUnitFloat(json, "y"),
                     box = box,
                     reasoning = if (json.has("reasoning") && !json.isNull("reasoning")) json.optString("reasoning") else null,
                     targetId = if (json.has("targetId") && !json.isNull("targetId")) json.optString("targetId") else null,
+                    lockHolder = if (json.has("lockHolder") && !json.isNull("lockHolder")) json.optString("lockHolder").takeIf { it.isNotBlank() } else null,
                 )
                 main.post { listener.onAgentEvent(event) }
             }
         }
     }
 
+    private fun parseStringList(array: org.json.JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val value = array.optString(i, "").trim()
+            if (value.isNotEmpty()) out.add(value)
+        }
+        return out
+    }
+
+    private fun optUnitFloat(json: JSONObject, key: String): Float {
+        val value = json.optDouble(key, 0.5).toFloat()
+        return if (value.isFinite()) value.coerceIn(0f, 1f) else 0.5f
+    }
+
     private fun parseBox(box: JSONObject?): FloatArray? {
         if (box == null) return null
-        return floatArrayOf(
-            box.optDouble("x", 0.0).toFloat(),
-            box.optDouble("y", 0.0).toFloat(),
-            box.optDouble("w", 0.0).toFloat(),
-            box.optDouble("h", 0.0).toFloat(),
-        )
+        fun part(key: String): Float {
+            val value = box.optDouble(key, 0.0).toFloat()
+            return if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+        }
+        return floatArrayOf(part("x"), part("y"), part("w"), part("h"))
     }
 
     companion object {
         private const val TAG = "SwarmBridge"
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val HEARTBEAT_TIMEOUT_MS = 20_000L
     }
 }

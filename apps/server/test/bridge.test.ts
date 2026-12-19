@@ -109,6 +109,12 @@ async function startServerWithFakeDevice(options: FakeDeviceOptions) {
     2000,
     "android bridge handshake",
   );
+  // The client sends BRIDGE_HELLO and REGISTER_TARGETS asynchronously after HELLO.
+  await waitFor(
+    () => server.engine.androidDevice?.model === "Fake Pixel" && server.engine.targetCounts.android === 1,
+    2000,
+    "android device registration",
+  );
 
   return { server, socket, frames, executes };
 }
@@ -175,6 +181,63 @@ describe("Android bridge protocol", () => {
     expect(events.some((event) => event.role === "executor" && event.action === "ACK" && event.status === "success")).toBe(true);
     expect(events.some((event) => event.action === "VETO")).toBe(false);
     expect(events.every((event) => (event.payload as Record<string, unknown>).source !== "web")).toBe(true);
+  });
+
+  it("drops a silent bridge after the heartbeat timeout and pushes NO PHONE", async () => {
+    const server: SwarmServer = createSwarmServer({
+      port: 0,
+      host: "127.0.0.1",
+      persist: false,
+      dryRun: true,
+      paused: true,
+      discoveryPort: null,
+      bridgeHeartbeatMs: 60,
+      bridgeStaleMs: 280,
+      logSink: () => {},
+    });
+    await waitFor(() => server.port !== 0, 2000, "server port");
+    const statusFrames: Array<Record<string, unknown>> = [];
+    const stream = new WebSocket(`ws://127.0.0.1:${server.port}/stream`);
+    stream.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+      if (frame.type === "BRIDGE_STATUS") statusFrames.push(frame);
+    });
+    const device = new WebSocket(`ws://127.0.0.1:${server.port}/stream?client=android`, { autoPong: false });
+    device.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+      if (frame.type === "HELLO") {
+        device.send(
+          JSON.stringify({
+            type: "BRIDGE_HELLO",
+            device: {
+              model: "Silent Phone",
+              androidVersion: "14",
+              screenWidth: 1080,
+              screenHeight: 2400,
+              dryRun: true,
+            },
+          }),
+        );
+      }
+    });
+    try {
+      await waitFor(() => statusFrames.some((frame) => frame.androidBridgeConnected === true), 2000, "bridge connected");
+      await waitFor(
+        () => {
+          const connectedAt = statusFrames.findIndex((frame) => frame.androidBridgeConnected === true);
+          return connectedAt >= 0 && statusFrames.slice(connectedAt + 1).some((frame) => frame.androidBridgeConnected === false);
+        },
+        3000,
+        "bridge stale timeout",
+      );
+      expect(server.engine.androidDevice).toBeNull();
+    } finally {
+      device.removeAllListeners();
+      stream.removeAllListeners();
+      device.close();
+      stream.close();
+      await server.close();
+    }
   });
 
   it("vetoes live gestures with NO_BRIDGE when the device reports local dry-run", async () => {

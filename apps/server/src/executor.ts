@@ -56,6 +56,8 @@ export interface PhoneExecutionRequest {
   label?: string;
   /** Text payload for TEXT_INPUT actions. */
   text?: string;
+  /** Swipe direction for SCROLL actions (default up). */
+  direction?: "up" | "down" | "left" | "right";
   dryRun: boolean;
   provider?: string;
   signal: AbortSignal;
@@ -127,6 +129,7 @@ export const TRADE_BOXES: Record<"btn_buy" | "btn_sell", Box> = {
  */
 export class Executor {
   private readonly seenSignals = new Set<string>();
+  private activeExecutions = 0;
   private lastFillAt: number | null = null;
   private readonly now: () => number;
   private readonly preDispatchMs: number;
@@ -150,6 +153,22 @@ export class Executor {
 
   hasProcessed(signalId: string): boolean {
     return this.seenSignals.has(signalId);
+  }
+
+  /**
+   * Clears a stuck executor lock when no execution is in flight (for example
+   * after an aborted run or a crashed await). Never touches a live execution.
+   */
+  releaseStaleLockIfIdle(): boolean {
+    if (this.activeExecutions > 0) return false;
+    const now = this.now();
+    if (!this.deps.lock.isHeldBy("executor", now)) return false;
+    const released = this.deps.lock.release("executor", undefined, now);
+    if (released) {
+      this.deps.onLockChange?.(this.deps.lock.holder(now));
+      this.deps.log.warn("executor_stale_lock_released", {});
+    }
+    return released;
   }
 
   private emitBase(
@@ -231,13 +250,17 @@ export class Executor {
 
   async executePhone(req: PhoneExecutionRequest): Promise<ExecutionResult> {
     const scenario: Scenario = "phone";
+    this.activeExecutions += 1;
     const locked = this.acquireAndLock(
       scenario,
       req,
       req.dryRun,
       { targetId: req.targetId, ...(req.label ? { label: req.label } : {}), ...(req.provider ? { provider: req.provider } : {}) },
     );
-    if (!locked.ok) return "failed";
+    if (!locked.ok) {
+      this.activeExecutions -= 1;
+      return "failed";
+    }
     const token = locked.token;
 
     try {
@@ -258,6 +281,7 @@ export class Executor {
             simulated: true,
             targetId: req.targetId,
             ...(req.text !== undefined ? { text: req.text } : {}),
+            ...(req.direction !== undefined ? { direction: req.direction } : {}),
             ...(req.label ? { label: req.label } : {}),
             ...(req.provider ? { provider: req.provider } : {}),
           },
@@ -292,6 +316,7 @@ export class Executor {
           awaitingAck: true,
           targetId: req.targetId,
           ...(req.text !== undefined ? { text: req.text } : {}),
+          ...(req.direction !== undefined ? { direction: req.direction } : {}),
           ...(req.label ? { label: req.label } : {}),
           ...(req.provider ? { provider: req.provider } : {}),
         },
@@ -309,6 +334,7 @@ export class Executor {
         x: center.x,
         y: center.y,
         ...(req.text !== undefined ? { text: req.text } : {}),
+        ...(req.direction !== undefined ? { direction: req.direction } : {}),
         dryRun: false,
         killSwitch: false,
       });
@@ -334,11 +360,14 @@ export class Executor {
         return "aborted";
       }
       if (!ack) {
+        const disconnected = !this.deps.bridge.isConnected();
         this.emitBase(req, {
           status: "error",
           action: "FAIL",
-          payload: { scenario, dryRun: false, reason: "ack_timeout" },
-          reasoning: "Device did not acknowledge the tap in time",
+          payload: { scenario, dryRun: false, reason: disconnected ? "bridge_disconnected" : "ack_timeout" },
+          reasoning: disconnected
+            ? "Android bridge disconnected before the device acknowledged — lock released"
+            : "Device did not acknowledge the tap in time — lock released",
         });
         this.releaseLock(token, req, { scenario, dryRun: false }, "Lock released");
         return "failed";
@@ -362,6 +391,7 @@ export class Executor {
       this.releaseLock(token, req, { scenario, dryRun: false }, "Lock released");
       return "failed";
     } finally {
+      this.activeExecutions = Math.max(0, this.activeExecutions - 1);
       // Safety net: never leave the lock dangling if something threw.
       if (this.deps.lock.isHeldBy("executor", this.now())) {
         this.deps.lock.release("executor", token, this.now());
@@ -376,8 +406,12 @@ export class Executor {
     const targetId = req.side === "BUY" ? "btn_buy" : "btn_sell";
     const box = req.box ?? TRADE_BOXES[targetId];
     const key = { signalId: req.signalId, targetId, box };
+    this.activeExecutions += 1;
     const locked = this.acquireAndLock(scenario, key, req.dryRun, { side: req.side, source: req.source }, "PAPER");
-    if (!locked.ok) return "failed";
+    if (!locked.ok) {
+      this.activeExecutions -= 1;
+      return "failed";
+    }
     const token = locked.token;
 
     try {
@@ -448,6 +482,7 @@ export class Executor {
       this.releaseLock(token, key, { scenario, dryRun: req.dryRun }, "Lock released");
       return "executed";
     } finally {
+      this.activeExecutions = Math.max(0, this.activeExecutions - 1);
       if (this.deps.lock.isHeldBy("executor", this.now())) {
         this.deps.lock.release("executor", token, this.now());
         this.deps.onLockChange?.(this.deps.lock.holder(this.now()));

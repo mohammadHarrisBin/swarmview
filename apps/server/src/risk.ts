@@ -86,6 +86,8 @@ export interface RiskContext {
   realizedDailyLossUsd: number;
   lastTradeAt: number | null;
   marketPrice: number | null;
+  blockedApps?: string[];
+  packageName?: string;
 }
 
 export interface RiskEvaluation {
@@ -129,8 +131,23 @@ export function evaluateRisk(
         break;
       }
       case "FORBIDDEN_TARGET": {
-        if (scenario === "phone" && isForbiddenTarget(proposal.targetId, targetBox)) {
-          violations.push({ kind: rule.kind, reason: `Target "${proposal.targetId}" is forbidden by policy` });
+        if (scenario === "phone") {
+          if (isForbiddenTarget(proposal.targetId, targetBox)) {
+            violations.push({ kind: rule.kind, reason: `Target "${proposal.targetId}" is forbidden by safety policy` });
+          }
+          if (ctx.blockedApps && ctx.blockedApps.length > 0) {
+            const blocked = ctx.blockedApps.map((a) => a.toLowerCase());
+            const tid = proposal.targetId.toLowerCase();
+            const label = (targetBox?.label ?? "").toLowerCase();
+            const text = (targetBox?.text ?? "").toLowerCase();
+            const pkg = (ctx.packageName ?? "").toLowerCase();
+            for (const item of blocked) {
+              if (item && (tid.includes(item) || label.includes(item) || text.includes(item) || (pkg && pkg.includes(item)))) {
+                violations.push({ kind: rule.kind, reason: `App "${item}" is in the Blocked Apps list!` });
+                break;
+              }
+            }
+          }
         }
         break;
       }
@@ -212,7 +229,7 @@ export function evaluateRisk(
           if (!ctx.androidBridgeConnected) {
             violations.push({ kind: rule.kind, reason: "No Android bridge connected for live gestures" });
           } else if (ctx.androidDeviceDryRun) {
-            violations.push({ kind: rule.kind, reason: "Android bridge is in local dry-run mode" });
+            violations.push({ kind: rule.kind, reason: "Phone Device DRY_RUN is ON (local dry-run mode on the phone app)" });
           }
         }
         break;

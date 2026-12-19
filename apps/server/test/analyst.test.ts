@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { Analyst, extractJsonObject, type LlmConfig, type PhoneAnalystInput, type TradingAnalystInput } from "../src/analyst";
-import { INITIAL_PHONE_STATE } from "../src/phone";
+import { Analyst, extractJsonObject, extractStreamingReason, type LlmConfig, type PhoneAnalystInput, type TradingAnalystInput } from "../src/analyst";
+import { INITIAL_PHONE_STATE, extractAppNameFromGoal } from "../src/phone";
 import { target, captureLogger } from "./helpers";
 
 const llmConfig: LlmConfig = {
@@ -287,5 +287,338 @@ describe("Analyst: optional paper trading", () => {
       expect(outcome.provider).toBe("llm");
       expect(outcome.decision).toMatchObject({ action: "SELL", sizeUsd: 40, confidence: 0.77 });
     }
+  });
+
+  it("derives app names from goals and normalizes generic OPEN_APP requests", async () => {
+    expect(extractAppNameFromGoal("Open WhatsApp and send a message")).toBe("whatsapp");
+    expect(extractAppNameFromGoal("Launch the Notes app")).toBe("notes");
+    expect(extractAppNameFromGoal("Open the App Drawer")).toBeNull();
+    expect(extractAppNameFromGoal("Turn on Wi-Fi")).toBeNull();
+
+    // Heuristic: an app not on screen becomes OPEN_APP with the app name.
+    const heuristic = new Analyst(noLlm, captureLogger().log);
+    const plan = await heuristic.decidePhone({
+      goal: "Open Notes app",
+      state: INITIAL_PHONE_STATE,
+      targets: [target("n_0_home", { label: "Home" })],
+      vetoedTargets: new Set<string>(),
+      source: "android",
+    });
+    expect(plan).toMatchObject({ type: "propose", provider: "heuristic" });
+    if (plan.type === "propose") {
+      expect(plan.decision).toMatchObject({ action: "OPEN_APP", targetId: "notes" });
+    }
+
+    // LLM: a generic "open_app" targetId is replaced with the app name from the goal.
+    const fetcher = vi.fn(async () =>
+      chatResponse('{"action":"OPEN_APP","sizeUsd":0,"confidence":0.9,"targetId":"open_app","reason":"Launch WhatsApp"}'),
+    );
+    const llm = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await llm.decidePhone({
+      goal: "Open WhatsApp and send a message",
+      state: INITIAL_PHONE_STATE,
+      targets: [target("n_0_home", { label: "Home" })],
+      vetoedTargets: new Set<string>(),
+      source: "android",
+    });
+    expect(outcome.type).toBe("propose");
+    if (outcome.type === "propose") {
+      expect(outcome.decision).toMatchObject({ action: "OPEN_APP", targetId: "whatsapp" });
+    }
+  });
+
+  it("carries a swipe direction for SCROLL goals (home pages, drawer, notifications)", async () => {
+    const analyst = new Analyst(noLlm, captureLogger().log);
+    const scroll = async (goal: string) => {
+      const outcome = await analyst.decidePhone({
+        goal,
+        state: INITIAL_PHONE_STATE,
+        targets: [target("n_0_home", { label: "Home" })],
+        vetoedTargets: new Set<string>(),
+        source: "android",
+      });
+      expect(outcome.type).toBe("propose");
+      return outcome.type === "propose" ? outcome.decision : null;
+    };
+    expect(await scroll("Swipe left to the next home page")).toMatchObject({ action: "SCROLL", direction: "left" });
+    expect(await scroll("Swipe right to the previous page")).toMatchObject({ action: "SCROLL", direction: "right" });
+    expect(await scroll("Swipe down to open notifications")).toMatchObject({ action: "SCROLL", direction: "down" });
+    expect(await scroll("Scroll down the settings list")).toMatchObject({ action: "SCROLL", direction: "up" });
+  });
+
+  it("accepts the model's TEXT_INPUT on the web simulator too", async () => {
+    const fetcher = vi.fn(async () =>
+      chatResponse(
+        '{"action":"TEXT_INPUT","text":"hello","sizeUsd":0,"confidence":0.92,"targetId":"input_chat_message","reason":"Type hello in the message field"}',
+      ),
+    );
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone({
+      goal: "Open WhatsApp and send a message hello",
+      state: { ...INITIAL_PHONE_STATE, screen: "chat" },
+      targets: [
+        target("input_chat_message", { label: "Message field", kind: "input", text: "Type a message..." }),
+        target("btn_send_chat", { label: "Send message", kind: "button" }),
+      ],
+      vetoedTargets: new Set<string>(),
+      source: "web",
+    });
+    expect(outcome.type).toBe("propose");
+    if (outcome.type === "propose") {
+      expect(outcome.provider).toBe("llm");
+      expect(outcome.decision).toMatchObject({
+        action: "TEXT_INPUT",
+        targetId: "input_chat_message",
+        text: "hello",
+      });
+    }
+  });
+
+  it("holds when the model's TEXT_INPUT has no text, and the web heuristic types then sends", async () => {
+    const fetcher = vi.fn(async () =>
+      chatResponse(
+        '{"action":"TEXT_INPUT","text":"","sizeUsd":0,"confidence":0.9,"targetId":"input_chat_message","reason":"Type"}',
+      ),
+    );
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone({
+      goal: "Open WhatsApp and send a message hello",
+      state: { ...INITIAL_PHONE_STATE, screen: "chat" },
+      targets: [
+        target("input_chat_message", { label: "Message field", kind: "input" }),
+        target("btn_send_chat", { label: "Send message", kind: "button" }),
+      ],
+      vetoedTargets: new Set<string>(),
+      source: "web",
+    });
+    expect(outcome.type).toBe("propose");
+    if (outcome.type === "propose") {
+      expect(outcome.provider).toBe("heuristic");
+      expect(outcome.decision).toMatchObject({ action: "TEXT_INPUT", targetId: "input_chat_message", text: "hello" });
+    }
+  });
+});
+
+function sseResponse(pieces: string[]): Response {
+  const enc = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const piece of pieces) {
+        controller.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`));
+      }
+      controller.enqueue(enc.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+describe("Analyst: streaming", () => {
+  const decision = '{"action":"TAP","sizeUsd":0,"confidence":0.9,"targetId":"app_settings","reason":"Open Settings"}';
+
+  it("streams SSE deltas and still returns the parsed decision", async () => {
+    const pieces = [decision.slice(0, 20), decision.slice(20, 45), decision.slice(45)];
+    const fetcher = vi.fn(async () => sseResponse(pieces));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const deltas: string[] = [];
+    const outcome = await analyst.decidePhone(phoneInput(), undefined, (delta) => deltas.push(delta));
+    expect(outcome.type).toBe("propose");
+    if (outcome.type === "propose") expect(outcome.decision).toMatchObject({ action: "TAP", targetId: "app_settings" });
+    expect(deltas).toEqual(pieces);
+    const init = (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(init.body)).stream).toBe(true);
+  });
+
+  it("falls back to the non-streaming endpoint when streaming fails", async () => {
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("stream broke"))
+      .mockResolvedValueOnce(chatResponse(decision));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const deltas: string[] = [];
+    const outcome = await analyst.decidePhone(phoneInput(), undefined, (delta) => deltas.push(delta));
+    expect(outcome.type).toBe("propose");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const secondInit = (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(secondInit.body)).stream).toBeUndefined();
+  });
+
+  it("handles endpoints that ignore stream:true and return plain JSON", async () => {
+    const fetcher = vi.fn(async () => chatResponse(decision));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const deltas: string[] = [];
+    const outcome = await analyst.decidePhone(phoneInput(), undefined, (delta) => deltas.push(delta));
+    expect(outcome.type).toBe("propose");
+    expect(deltas).toEqual([decision]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Analyst: stub object before full decision", () => {
+  it("skips an incomplete leading JSON object and uses the valid decision", async () => {
+    const full = '{"action":"TAP","sizeUsd":0,"confidence":0.9,"targetId":"app_settings","reason":"Open Settings"}';
+    const content = `{"action":"TAP"}\n${full}`;
+    const fetcher = vi.fn(async () => chatResponse(content));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.type).toBe("propose");
+    if (outcome.type === "propose") expect(outcome.decision).toMatchObject({ action: "TAP", targetId: "app_settings" });
+  });
+});
+
+describe("extractStreamingReason", () => {
+  it("returns nothing before the reason key appears", () => {
+    expect(extractStreamingReason("")).toBe("");
+    expect(extractStreamingReason('{"action":"TAP","sizeUsd":0')).toBe("");
+    expect(extractStreamingReason('{"action":"TAP","reason":')).toBe("");
+    expect(extractStreamingReason('{"action":"TAP","reason":"')).toBe("");
+  });
+
+  it("extracts the partial reason text as it streams", () => {
+    expect(extractStreamingReason('{"action":"TAP","reason":"Open Set')).toBe("Open Set");
+    expect(extractStreamingReason('{"action":"TAP","reason":"Open Settings to check Wi-Fi"}')).toBe("Open Settings to check Wi-Fi");
+  });
+
+  it("decodes escapes and ignores an incomplete trailing escape", () => {
+    expect(extractStreamingReason(String.raw`{"reason":"Tap \"Wi-Fi\" now`)).toBe('Tap "Wi-Fi" now');
+    expect(extractStreamingReason(String.raw`{"reason":"Line one\nline two`)).toBe("Line one line two");
+    expect(extractStreamingReason('{"reason":"Open' + "\\")).toBe("Open");
+    expect(extractStreamingReason(String.raw`{"reason":"A\u0026B"}`)).toBe("A&B");
+  });
+
+  it("uses the last reason key when the model emits more than one object", () => {
+    expect(extractStreamingReason('{"reason":"stub"}{"action":"TAP","reason":"Real reason"}')).toBe("Real reason");
+  });
+});
+
+describe("Analyst: retry on a stub reply", () => {
+  const full = '{"action":"TAP","sizeUsd":0,"confidence":0.9,"targetId":"app_settings","reason":"Open Settings"}';
+
+  it("retries once with a schema reminder and uses the full decision", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(chatResponse('{"action":"TAP"}'))
+      .mockResolvedValueOnce(chatResponse(full));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.type).toBe("propose");
+    expect(outcome.provider).toBe("llm");
+    if (outcome.type === "propose") expect(outcome.decision).toMatchObject({ action: "TAP", targetId: "app_settings" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const retryInit = (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1];
+    const retryBody = JSON.parse(String(retryInit.body)) as { messages: Array<{ role: string; content: string }> };
+    expect(retryBody.messages.length).toBe(3);
+    expect(retryBody.messages[2]?.content).toMatch(/full JSON object/i);
+    expect((retryBody as { response_format?: { type?: string } }).response_format?.type).toBe("json_schema");
+    expect((retryBody as { temperature?: number }).temperature).toBe(0.4);
+  });
+
+  it("falls back to the heuristic when the retry also fails", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(chatResponse('{"action":"TAP"}'))
+      .mockResolvedValueOnce(chatResponse('{"action":"TAP"}'));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(outcome.provider).toBe("heuristic");
+    expect(outcome.fallbackReason).toBe("schema_invalid");
+    expect(outcome.type).toBe("propose");
+  });
+
+  it("does not retry when the first reply is already valid", async () => {
+    const fetcher = vi.fn(async () => chatResponse(full));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.provider).toBe("llm");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Analyst: schema response format", () => {
+  const full = '{"action":"TAP","sizeUsd":0,"confidence":0.9,"targetId":"app_settings","reason":"Open Settings"}';
+  type RequestBody = {
+    response_format?: { type?: string; json_schema?: { name?: string; schema?: { required?: string[]; additionalProperties?: boolean } } };
+    stream?: boolean;
+    temperature?: number;
+    messages: Array<{ role: string; content: string }>;
+  };
+  const bodyOf = (fetcher: ReturnType<typeof vi.fn>, index: number): RequestBody =>
+    JSON.parse(String((fetcher.mock.calls[index] as unknown as [string, RequestInit])[1].body)) as RequestBody;
+  const rejected = (): Response =>
+    new Response(JSON.stringify({ error: { message: "response_format json_schema is not supported" } }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    });
+
+  it("sends json_schema on the first streaming call", async () => {
+    const fetcher = vi.fn(async () => sseResponse([full]));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput(), undefined, () => {});
+    expect(outcome.provider).toBe("llm");
+    const body = bodyOf(fetcher, 0);
+    expect(body.stream).toBe(true);
+    expect(body.response_format?.type).toBe("json_schema");
+    expect(body.response_format?.json_schema?.name).toBe("phone_decision");
+    expect(body.response_format?.json_schema?.schema?.required).toEqual(["action", "sizeUsd", "confidence", "targetId", "reason"]);
+    expect(body.response_format?.json_schema?.schema?.additionalProperties).toBe(false);
+  });
+
+  it("falls back to json_object when the endpoint rejects the schema, then remembers it", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(chatResponse(full))
+      .mockResolvedValueOnce(chatResponse(full));
+    const logger = captureLogger();
+    const analyst = new Analyst(llmConfig, logger.log, fetcher as unknown as typeof fetch);
+    const first = await analyst.decidePhone(phoneInput());
+    expect(first.provider).toBe("llm");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(bodyOf(fetcher, 0).response_format?.type).toBe("json_schema");
+    expect(bodyOf(fetcher, 1).response_format?.type).toBe("json_object");
+    const messages = logger.entries.map((entry) => entry.msg);
+    expect(messages).toContain("analyst_schema_rejected");
+    expect(messages).toContain("analyst_schema_fallback");
+
+    const second = await analyst.decidePhone(phoneInput());
+    expect(second.provider).toBe("llm");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(bodyOf(fetcher, 2).response_format?.type).toBe("json_object");
+  });
+
+  it("uses json_object again when the schema is rejected during the retry", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(chatResponse('{"action":"TAP"}'))
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(chatResponse(full));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.provider).toBe("llm");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(bodyOf(fetcher, 1).response_format?.type).toBe("json_schema");
+    expect(bodyOf(fetcher, 2).response_format?.type).toBe("json_object");
+    const retryBody = bodyOf(fetcher, 2);
+    expect(retryBody.messages.length).toBe(3);
+    expect(retryBody.temperature).toBe(0.4);
+  });
+
+  it("falls back to the heuristic when json_object mode also fails", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected());
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.provider).toBe("heuristic");
+    expect(outcome.fallbackReason).toBe("http_400");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry as a schema problem on auth or rate-limit errors", async () => {
+    const fetcher = vi.fn(async () => chatResponse("", 401));
+    const analyst = new Analyst(llmConfig, captureLogger().log, fetcher as unknown as typeof fetch);
+    const outcome = await analyst.decidePhone(phoneInput());
+    expect(outcome.provider).toBe("heuristic");
+    expect(outcome.fallbackReason).toBe("http_401");
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

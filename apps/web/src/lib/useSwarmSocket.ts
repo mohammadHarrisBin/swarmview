@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentEventSchema,
+  BridgeStatusMessageSchema,
   type AgentEvent,
+  type BridgeStatusMessage,
   type ControlCommand,
   type HealthResponse,
   type RegisterTargetsMessage,
   type TargetBox,
   type TargetSource,
 } from "@swarmview/protocol";
-import { fetchHealth, getWsUrl } from "./api";
+import { fetchHealth, getServerBaseUrl, getWsUrl } from "./api";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
 
@@ -25,13 +27,61 @@ interface Anchor {
 
 const MAX_EVENTS = 900;
 
+/** localStorage key that remembers the newest server start time seen for this address. */
+function serverStartKey(): string {
+  return `swarmview.server.startedAt.${getServerBaseUrl()}`;
+}
+
+function readRememberedStart(): string | null {
+  try {
+    return window.localStorage.getItem(serverStartKey());
+  } catch {
+    return null;
+  }
+}
+
+function rememberStart(startedAt: string): void {
+  try {
+    window.localStorage.setItem(serverStartKey(), startedAt);
+  } catch {
+    // Storage can be blocked; the warning still works from /health alone.
+  }
+}
+
+/**
+ * Detects a stale or old server process on the configured address:
+ * - no startedAt/pid in /health or HELLO means an old build;
+ * - a start time older than the newest one remembered for this address means
+ *   an older process is still answering (for example a stuck port 8787).
+ */
+function checkServerFreshness(
+  startedAt: string | undefined,
+  pid: number | undefined,
+  capabilities?: HealthResponse["capabilities"],
+  requireCapabilities = false,
+): string | null {
+  const baseUrl = getServerBaseUrl();
+  if (!startedAt || !pid) {
+    return `An old server build is answering on ${baseUrl} (missing start time/PID). Stop the old process on port 8787 and start the current SwarmView server.`;
+  }
+  if (requireCapabilities && (!capabilities || !capabilities.jobs || !capabilities.deviceDryRun)) {
+    return `A stale server build is answering on ${baseUrl} (missing /jobs or deviceDryRun capabilities). Stop the old process on port 8787 and restart the server.`;
+  }
+  const remembered = readRememberedStart();
+  if (remembered && remembered > startedAt) {
+    return `An older server process is answering on this address (started ${startedAt}). A newer server was already seen here (started ${remembered}). Stop the old process and start the server again.`;
+  }
+  if (!remembered || startedAt > remembered) rememberStart(startedAt);
+  return null;
+}
+
 function applyEventToHealth(prev: HealthResponse, event: AgentEvent): HealthResponse {
   const control = event.payload?.control;
   let next: HealthResponse = { ...prev, seq: event.seq, lockHolder: event.lockHolder };
   if (control === "KILL") next = { ...next, killSwitch: true, paused: true };
   else if (control === "RESET_KILL") next = { ...next, killSwitch: false };
   else if (control === "START") next = { ...next, paused: false };
-  else if (control === "PAUSE") next = { ...next, paused: true };
+  else if (control === "PAUSE" || control === "STOP" || control === "STEP") next = { ...next, paused: true };
   else if (control === "SET_DRY_RUN" && typeof event.payload.dryRun === "boolean") {
     next = { ...next, dryRun: event.payload.dryRun, DRY_RUN: event.payload.dryRun };
   } else if (control === "SET_GOAL" && typeof event.payload.goal === "string") {
@@ -46,10 +96,12 @@ function applyEventToHealth(prev: HealthResponse, event: AgentEvent): HealthResp
 export function useSwarmSocket() {
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeStatusMessage | null>(null);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [lastControl, setLastControl] = useState<ControlNotice | null>(null);
   const [freezeAnchor, setFreezeAnchor] = useState<Anchor | null>(null);
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
+  const [serverWarning, setServerWarning] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const eventsRef = useRef<AgentEvent[]>([]);
@@ -69,6 +121,7 @@ export function useSwarmSocket() {
     try {
       const next = await fetchHealth();
       if (unmountedRef.current) return null;
+      setServerWarning(checkServerFreshness(next.startedAt, next.pid, next.capabilities, true));
       setHealth(next);
       seqRef.current = Math.max(seqRef.current, next.seq);
       if (!next.killSwitch && freezeRef.current) setFreeze(null);
@@ -105,7 +158,7 @@ export function useSwarmSocket() {
       } else if (command.type === "START") {
         setHealth((prev) => (prev ? { ...prev, paused: false } : prev));
         setFreeze(null);
-      } else if (command.type === "PAUSE") {
+      } else if (command.type === "PAUSE" || command.type === "STOP" || command.type === "STEP") {
         setHealth((prev) => (prev ? { ...prev, paused: true } : prev));
       } else if (command.type === "SET_DRY_RUN") {
         setHealth((prev) => (prev ? { ...prev, dryRun: command.value, DRY_RUN: command.value } : prev));
@@ -130,11 +183,6 @@ export function useSwarmSocket() {
       };
       return sendRaw(message);
     },
-    [sendRaw],
-  );
-
-  const sendManualTrade = useCallback(
-    (side: "BUY" | "SELL", sizeUsd: number): boolean => sendRaw({ type: "MANUAL_TRADE", side, sizeUsd }),
     [sendRaw],
   );
 
@@ -170,6 +218,44 @@ export function useSwarmSocket() {
           json = JSON.parse(String(message.data));
         } catch (error) {
           console.error("[swarmview] non-JSON WS frame", error);
+          return;
+        }
+        // The server greets with HELLO: check it is the same fresh process as /health.
+        if (json && typeof json === "object" && (json as { type?: unknown }).type === "HELLO") {
+          const hello = json as { startedAt?: unknown; pid?: unknown };
+          const startedAt = typeof hello.startedAt === "string" ? hello.startedAt : undefined;
+          const pid = typeof hello.pid === "number" ? hello.pid : undefined;
+          const warning = checkServerFreshness(startedAt, pid);
+          if (warning) setServerWarning(warning);
+          return;
+        }
+        // Run reset from 0: wipe live event rail and reset seq counter.
+        if (json && typeof json === "object" && (json as { type?: unknown }).type === "RUN_RESET") {
+          const r = json as { runId?: unknown };
+          eventsRef.current = [];
+          seqRef.current = 0;
+          setEvents([]);
+          setFreeze(null);
+          setLastControl(null);
+          setHealth((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  runId: typeof r.runId === "string" ? r.runId : prev.runId,
+                  seq: 0,
+                  paused: true,
+                  goalDone: false,
+                  lockHolder: null,
+                  ...(prev.steps ? { steps: { ...prev.steps, current: 0 } } : {}),
+                }
+              : prev,
+          );
+          return;
+        }
+        // Live phone connection state pushed over the WebSocket (no REST needed).
+        if (json && typeof json === "object" && (json as { type?: unknown }).type === "BRIDGE_STATUS") {
+          const parsedBridge = BridgeStatusMessageSchema.safeParse(json);
+          if (parsedBridge.success) setBridgeStatus(parsedBridge.data);
           return;
         }
         const parsed = AgentEventSchema.safeParse(json);
@@ -232,22 +318,63 @@ export function useSwarmSocket() {
     };
   }, [refreshHealth, setFreeze]);
 
+  // The WebSocket BRIDGE_STATUS frame is fresher than the 3-second /health poll,
+  // and still works when the HTTP poll fails.
+  const displayHealth = useMemo<HealthResponse | null>(() => {
+    if (health) {
+      if (!bridgeStatus) return health;
+      return {
+        ...health,
+        androidBridgeConnected: bridgeStatus.androidBridgeConnected,
+        deviceDryRun: bridgeStatus.androidBridgeConnected
+          ? (bridgeStatus.deviceDryRun ?? bridgeStatus.androidDevice?.deviceDryRun ?? health.deviceDryRun ?? null)
+          : null,
+        androidDevice: bridgeStatus.androidBridgeConnected ? (bridgeStatus.androidDevice ?? health.androidDevice ?? null) : null,
+        targets: bridgeStatus.targets ?? health.targets,
+      };
+    }
+    if (bridgeStatus?.androidBridgeConnected) {
+      return {
+        ok: true,
+        service: "swarmview-server",
+        version: "0.1.0",
+        DRY_RUN: true,
+        dryRun: true,
+        killSwitch: false,
+        paused: false,
+        lockHolder: null,
+        scenario: "phone",
+        goal: "",
+        goalDone: false,
+        runId: "",
+        seq: seqRef.current,
+        clients: 0,
+        androidBridgeConnected: true,
+        androidDevice: bridgeStatus.androidDevice ?? null,
+        targets: bridgeStatus.targets ?? { web: 0, android: 0 },
+        llm: { configured: false, driver: "heuristic", model: null },
+        feed: { symbol: "BTCUSDT", simulated: true },
+      };
+    }
+    return null;
+  }, [health, bridgeStatus]);
+
   // Display events: everything up to the freeze anchor (live KILL freeze).
   const freezeSeq = freezeAnchor?.seq ?? null;
   const displayEvents = freezeSeq === null ? events : events.filter((event) => event.seq <= freezeSeq);
 
   return {
     connection,
-    health,
+    health: displayHealth,
     events,
     displayEvents,
     lastEventAt,
+    serverWarning,
     lastControl,
     freezeSeq,
     sendCommand,
     sendRaw,
     sendRegisterTargets,
-    sendManualTrade,
     refreshHealth,
   };
 }

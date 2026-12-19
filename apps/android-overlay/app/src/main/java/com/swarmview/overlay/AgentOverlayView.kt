@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
@@ -47,6 +48,7 @@ class AgentOverlayView(context: Context) : View(context) {
     private var killSwitch = false
     private var dryRun = true
 
+    private val cursorPath = Path()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -61,6 +63,8 @@ class AgentOverlayView(context: Context) : View(context) {
     }
 
     fun addEvent(event: OverlayEvent) {
+        // STREAM events are analyst token deltas for the chat bubble, not cursor moves.
+        if (event.action == "STREAM") return
         lastByRole[event.role] = event
         if (!killSwitch && isRippleAction(event.action)) {
             ripples.add(Ripple(event.x, event.y, roleColor(event.role, event.color), SystemClock.uptimeMillis()))
@@ -149,20 +153,33 @@ class AgentOverlayView(context: Context) : View(context) {
             val cx = event.x.coerceIn(0f, 1f) * viewW
             val cy = event.y.coerceIn(0f, 1f) * viewH
 
-            fillPaint.color = argb(48, color)
-            canvas.drawCircle(cx, cy, dp(20f), fillPaint)
-            fillPaint.color = argb(235, color)
-            canvas.drawCircle(cx, cy, dp(8f), fillPaint)
-            fillPaint.color = Color.WHITE
-            canvas.drawCircle(cx, cy, dp(2.6f), fillPaint)
+            // Dual-ring glow aura + crisp colored pointer arrow driven strictly by AgentEvent (x, y).
+            fillPaint.color = argb(34, color)
+            canvas.drawCircle(cx, cy, dp(24f), fillPaint)
+            fillPaint.color = argb(72, color)
+            canvas.drawCircle(cx, cy, dp(13f), fillPaint)
+
+            cursorPath.reset()
+            cursorPath.moveTo(cx, cy)
+            cursorPath.lineTo(cx + dp(14f), cy + dp(6.5f))
+            cursorPath.lineTo(cx + dp(7.5f), cy + dp(9f))
+            cursorPath.lineTo(cx + dp(5f), cy + dp(15.5f))
+            cursorPath.close()
+            fillPaint.color = argb(245, color)
+            canvas.drawPath(cursorPath, fillPaint)
+            strokePaint.color = Color.WHITE
+            strokePaint.strokeWidth = dp(1.4f)
+            canvas.drawPath(cursorPath, strokePaint)
 
             val note = buildString {
                 append(event.role.uppercase())
                 append(" · ")
                 append(event.action)
-                event.reasoning?.takeIf { it.isNotBlank() }?.let { append(": ").append(it.take(46)) }
+                event.reasoning?.takeIf { it.isNotBlank() }?.let { append(": ").append(it.take(42)) }
             }
-            drawChip(canvas, cx + dp(14f), cy - dp(26f), note, color, viewW, clamp = true, viewH = viewH)
+            val flipLeft = cx > viewW * 0.58f
+            val chipX = if (flipLeft) cx - dp(224f) else cx + dp(16f)
+            drawChip(canvas, chipX, cy - dp(26f), note, color, viewW, clamp = true, viewH = viewH, alignRightAt = if (flipLeft) cx - dp(12f) else null)
         }
     }
 
@@ -175,17 +192,24 @@ class AgentOverlayView(context: Context) : View(context) {
         viewW: Float,
         clamp: Boolean = false,
         viewH: Float = 0f,
+        alignRightAt: Float? = null,
     ) {
         textPaint.textSize = sp(9.5f)
-        val truncated = TextUtils.ellipsize(text, textPaint, dp(210f), TextUtils.TruncateAt.END).toString()
+        val maxTextW = (viewW - dp(32f)).coerceAtMost(dp(210f)).coerceAtLeast(dp(60f))
+        val truncated = TextUtils.ellipsize(text, textPaint, maxTextW, TextUtils.TruncateAt.END).toString()
         val textW = textPaint.measureText(truncated)
         val chipW = textW + dp(12f)
         val chipH = dp(19f)
-        val left = if (clamp) x.coerceAtMost((viewW - chipW - dp(4f)).coerceAtLeast(dp(4f))) else x.coerceAtMost((viewW - chipW - dp(4f)).coerceAtLeast(dp(4f)))
-        val top = if (viewH > 0f) y.coerceIn(dp(4f), (viewH - chipH - dp(4f)).coerceAtLeast(dp(4f))) else y.coerceAtLeast(dp(4f))
+        val marginX = dp(8f)
+        val desiredLeft = if (alignRightAt != null) alignRightAt - chipW else x
+        val maxLeft = (viewW - chipW - marginX).coerceAtLeast(marginX)
+        val left = if (clamp) desiredLeft.coerceIn(marginX, maxLeft) else desiredLeft.coerceIn(marginX, maxLeft)
+        val minTop = dp(44f)
+        val maxTop = if (viewH > 0f) (viewH - chipH - dp(12f)).coerceAtLeast(minTop) else minTop
+        val top = if (viewH > 0f) y.coerceIn(minTop, maxTop) else y.coerceAtLeast(minTop)
         val rect = RectF(left, top, left + chipW, top + chipH)
 
-        fillPaint.color = argb(228, Color.parseColor("#080C12"))
+        fillPaint.color = CHIP_BG
         canvas.drawRoundRect(rect, dp(5f), dp(5f), fillPaint)
         strokePaint.color = argb(190, borderColor)
         strokePaint.strokeWidth = dp(1.2f)
@@ -211,6 +235,8 @@ class AgentOverlayView(context: Context) : View(context) {
     }
 
     private fun drawStatus(canvas: Canvas, viewW: Float) {
+        val lockHolder = lastByRole.values.lastOrNull()?.lockHolder
+        val lockSuffix = if (lockHolder != null) " · LOCK: ${lockHolder.uppercase()}" else ""
         val label: String
         val accent: Int
         when {
@@ -223,15 +249,16 @@ class AgentOverlayView(context: Context) : View(context) {
                 accent = Color.parseColor("#FF3B5C")
             }
             dryRun -> {
-                label = "SWARMVIEW · DRY_RUN — RIPPLE ONLY"
+                label = "SWARMVIEW · DRY_RUN${lockSuffix}"
                 accent = Color.parseColor("#00E5FF")
             }
             else -> {
-                label = "SWARMVIEW · LIVE"
+                label = "SWARMVIEW · LIVE${lockSuffix}"
                 accent = Color.parseColor("#00E676")
             }
         }
         textPaint.textSize = sp(10f)
+        textPaint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         val textW = textPaint.measureText(label)
         val chipW = textW + dp(24f)
         val chipH = dp(24f)
@@ -274,9 +301,10 @@ class AgentOverlayView(context: Context) : View(context) {
 
     private fun dp(value: Float): Float = value * density
 
-    private fun sp(value: Float): Float = value * resources.displayMetrics.scaledDensity
+    private fun sp(value: Float): Float = value * density * resources.configuration.fontScale
 
     companion object {
         private const val RIPPLE_MS = 900L
+        private val CHIP_BG = Color.parseColor("#080C12")
     }
 }

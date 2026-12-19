@@ -6,10 +6,12 @@ dist/
 .env
 .env.local
 .env.*.local
+.env.*
 !.env.example
 data/runs/
 data/waitlist.jsonl
 apps/server/data/
+data/
 coverage/
 apps/android-overlay/.gradle/
 apps/android-overlay/build/
@@ -20,3 +22,7 @@ apps/android-overlay/.idea/
 .DS_Store
 Thumbs.db
 *.log
+.idea/
+*.apk
+AGENT_SYNC.md
+HANDOFF.md

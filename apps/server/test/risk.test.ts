@@ -157,6 +157,38 @@ describe("risk: phone rules", () => {
     expect(result.checked).not.toContain("KILL_SWITCH");
   });
 
+  it("vetoes targets, labels and packages in the Blocked Apps list", () => {
+    const targets = [
+      target("app_play", { label: "Play Store" }),
+      target("app_wallet", { label: "Wallet" }),
+      target("app_settings", { label: "Settings" }),
+    ];
+    const blocked = ["com.android.vending", "Wallet"];
+    const byLabel = evaluateRisk(
+      proposal({ targetId: "app_wallet" }),
+      ctx({ targets, blockedApps: blocked }),
+      PHONE_RULES,
+    );
+    expect(byLabel.decision.approved).toBe(false);
+    expect(byLabel.decision.ruleKinds).toContain("FORBIDDEN_TARGET");
+    expect(byLabel.decision.reasons.join(" ")).toMatch(/Blocked Apps/i);
+
+    const byPackage = evaluateRisk(
+      proposal({ targetId: "app_settings" }),
+      ctx({ targets, blockedApps: blocked, packageName: "com.android.vending" }),
+      PHONE_RULES,
+    );
+    expect(byPackage.decision.approved).toBe(false);
+    expect(byPackage.decision.ruleKinds).toContain("FORBIDDEN_TARGET");
+
+    const allowed = evaluateRisk(
+      proposal({ targetId: "app_settings" }),
+      ctx({ targets, blockedApps: blocked, packageName: "com.android.settings" }),
+      PHONE_RULES,
+    );
+    expect(allowed.decision.approved).toBe(true);
+  });
+
   it("collects every violation, not just the first", () => {
     const result = evaluateRisk(
       proposal({ targetId: "btn_factory_reset" }),

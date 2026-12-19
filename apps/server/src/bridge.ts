@@ -19,6 +19,7 @@ interface PendingAck {
  */
 export class BridgeHub implements BridgeTransport {
   private readonly sockets = new Set<WebSocket>();
+  private readonly lastSeen = new WeakMap<WebSocket, number>();
   private deviceInfo: AndroidDevice | null = null;
   private readonly pending = new Map<string, PendingAck>();
 
@@ -29,13 +30,29 @@ export class BridgeHub implements BridgeTransport {
     return false;
   }
 
+  /** Records a sign of life from a bridge socket (hello, pong, targets, ack). */
+  noteActivity(ws: WebSocket, nowMs: number = Date.now()): void {
+    this.lastSeen.set(ws, nowMs);
+  }
+
+  /** True when a bridge socket has not shown any sign of life within timeoutMs. */
+  isStale(ws: WebSocket, timeoutMs: number, nowMs: number = Date.now()): boolean {
+    const seen = this.lastSeen.get(ws);
+    if (seen === undefined) return false;
+    return nowMs - seen > timeoutMs;
+  }
+
+  androidSockets(): WebSocket[] {
+    return [...this.sockets];
+  }
+
   socketCount(): number {
     return this.sockets.size;
   }
 
   /** True when the connected device has its local dry-run switch on. */
   deviceDryRun(): boolean {
-    return this.deviceInfo?.dryRun === true;
+    return this.deviceInfo?.deviceDryRun ?? this.deviceInfo?.dryRun ?? false;
   }
 
   device(): AndroidDevice | null {
@@ -44,10 +61,12 @@ export class BridgeHub implements BridgeTransport {
 
   attach(ws: WebSocket): void {
     this.sockets.add(ws);
+    this.noteActivity(ws);
   }
 
   detach(ws: WebSocket): void {
     this.sockets.delete(ws);
+    this.lastSeen.delete(ws);
     if (!this.isConnected()) {
       this.deviceInfo = null;
       this.failAllPending();

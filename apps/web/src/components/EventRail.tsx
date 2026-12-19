@@ -14,6 +14,19 @@ function jsonPretty(event: AgentEvent): string {
   return JSON.stringify(event, null, 2);
 }
 
+function getBlockedText(event: AgentEvent): string | null {
+  if (typeof event.blockedReason === "string" && event.blockedReason.trim()) return event.blockedReason.trim();
+  const payloadHelp =
+    typeof event.payload?.blockedReason === "string"
+      ? event.payload.blockedReason
+      : typeof event.payload?.help === "string"
+        ? event.payload.help
+        : null;
+  if (payloadHelp && payloadHelp.trim()) return payloadHelp.trim();
+  if (event.status === "blocked" && event.reasoning) return event.reasoning;
+  return null;
+}
+
 function EventMeta({ event }: { event: AgentEvent }) {
   return (
     <div className="sv-rail-meta">
@@ -31,8 +44,9 @@ function EventMeta({ event }: { event: AgentEvent }) {
 export function EventRail({ mode, events, selectedEvent, onSelectSeq }: EventRailProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const visibleLiveEvents = useMemo(() => events.slice(-LIVE_RENDER_LIMIT), [events]);
-  const recentReplayEvents = useMemo(() => events.slice(-14), [events]);
+  // STREAM events are token deltas for the chat typing bubble; keep the rail readable.
+  const visibleLiveEvents = useMemo(() => events.filter((event) => event.action !== "STREAM").slice(-LIVE_RENDER_LIMIT), [events]);
+  const recentReplayEvents = useMemo(() => events.filter((event) => event.action !== "STREAM").slice(-14), [events]);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -58,6 +72,23 @@ export function EventRail({ mode, events, selectedEvent, onSelectSeq }: EventRai
           <>
             <div className="sv-inspector-card" style={{ borderColor: `${ROLE_COLORS[current.role]}55` }}>
               <EventMeta event={current} />
+              {getBlockedText(current) ? (
+                <div
+                  role="note"
+                  style={{
+                    margin: "6px 0",
+                    padding: "6px 9px",
+                    borderRadius: 6,
+                    background: "#FFF4D6",
+                    color: "#7A4306",
+                    borderLeft: "3px solid #B45309",
+                    fontSize: "0.86em",
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <strong>Blocked:</strong> {getBlockedText(current)}
+                </div>
+              ) : null}
               <div className="sv-inspector-times">
                 <span>ts {current.ts}</span>
                 <span>id {current.id.slice(0, 8)}…</span>
@@ -116,6 +147,23 @@ export function EventRail({ mode, events, selectedEvent, onSelectSeq }: EventRai
                 style={latest ? { borderColor: `${ROLE_COLORS[event.role]}77` } : undefined}
               >
                 <EventMeta event={event} />
+                {getBlockedText(event) ? (
+                  <div
+                    role="note"
+                    style={{
+                      margin: "6px 0",
+                      padding: "6px 9px",
+                      borderRadius: 6,
+                      background: "#FFF4D6",
+                      color: "#7A4306",
+                      borderLeft: "3px solid #B45309",
+                      fontSize: "0.86em",
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    <strong>Blocked:</strong> {getBlockedText(event)}
+                  </div>
+                ) : null}
                 <pre className="sv-json">{JSON.stringify(event)}</pre>
               </article>
             );

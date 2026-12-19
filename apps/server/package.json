@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "node scripts/dev-watch.mjs",
     "start": "tsx src/index.ts",
     "dev:emit": "tsx src/devEmitter.ts",
     "typecheck": "tsc --noEmit",

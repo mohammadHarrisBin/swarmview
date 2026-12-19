@@ -115,9 +115,11 @@ export function useRegisterTargets(options: {
       signatureRef.current = "";
       return;
     }
-    // Wait one frame so layout (including screen transitions) has settled.
-    let raf = requestAnimationFrame(() => measure());
-    return () => cancelAnimationFrame(raf);
+    // Measure right after layout so a background tab (where rAF is paused)
+    // still registers its targets, then measure once more after paint.
+    measure();
+    const timer = window.setTimeout(measure, 60);
+    return () => window.clearTimeout(timer);
   }, [enabled, layoutKey, screenKey, measure]);
 
   useEffect(() => {
@@ -129,9 +131,13 @@ export function useRegisterTargets(options: {
     if (!frame) return;
 
     let raf = 0;
+    let timer = 0;
     const schedule = () => {
       if (raf) cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
       raf = requestAnimationFrame(measure);
+      // rAF is paused in hidden tabs; a timer keeps target registration fresh.
+      timer = window.setTimeout(measure, 120);
     };
 
     const observer = new ResizeObserver(schedule);
@@ -142,6 +148,7 @@ export function useRegisterTargets(options: {
 
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
       observer.disconnect();
       window.removeEventListener("resize", schedule);
       window.removeEventListener("orientationchange", schedule);

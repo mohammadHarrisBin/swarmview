@@ -103,7 +103,7 @@ export function AgentOverlay({
       timersRef.current = [];
       return;
     }
-    const fresh = events.filter((event) => event.seq > processedSeqRef.current);
+    const fresh = events.filter((event) => event.seq > processedSeqRef.current && event.action !== "STREAM");
     if (fresh.length === 0) return;
     processedSeqRef.current = Math.max(processedSeqRef.current, latestSeq);
     const freshRipples = fresh.filter(isRippleEvent).map(toRipple);
@@ -118,7 +118,10 @@ export function AgentOverlay({
   }, [events, mode, frozen, active]);
 
   const lastByRole: Partial<Record<AgentRole, AgentEvent>> = {};
-  for (const event of events) lastByRole[event.role] = event;
+  for (const event of events) {
+    if (event.action === "STREAM") continue;
+    lastByRole[event.role] = event;
+  }
 
   // Replay: show a static ring on the latest ripple event when scrubbed onto
   // it (or within two events after it) so the tap is visible at that seq.

@@ -1,9 +1,15 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, TargetBox } from "@swarmview/protocol";
 import { SwarmEngine, type EngineTimings } from "../src/engine";
 import { MarketFeed } from "../src/market";
 import { INITIAL_PHONE_STATE, applyPhoneTarget, type PhoneState } from "../src/phone";
 import { makeEmitter, silentLogger, sleep, target, waitFor } from "./helpers";
+
+const TEST_DATA_DIR = mkdtempSync(join(tmpdir(), "swarmview-engine-test-"));
+const NO_LLM = { baseUrl: null, apiKey: null, model: null, timeoutMs: 1000 };
 
 const FAST: Partial<EngineTimings> = {
   stepMs: 2,
@@ -34,7 +40,13 @@ function webTargetsFor(state: PhoneState): { screen: string; targets: TargetBox[
     case "launcher":
       return {
         screen: "launcher",
-        targets: [target("app_settings", { label: "Settings", kind: "app", clickable: true })],
+        targets: [
+          target("app_settings", { label: "Settings", kind: "app", clickable: true }),
+          target("app_whatsapp", { label: "WhatsApp", kind: "app", clickable: true }),
+          target("app_notes", { label: "Notes", kind: "app", clickable: true }),
+          target("app_clock", { label: "Clock & Timer", kind: "app", clickable: true }),
+          target("app_browser", { label: "Browser", kind: "app", clickable: true }),
+        ],
       };
     case "settings":
       return {
@@ -62,6 +74,72 @@ function webTargetsFor(state: PhoneState): { screen: string; targets: TargetBox[
         screen: "display",
         targets: [target("toggle_dark", { label: "Dark theme", kind: "toggle", checked: state.dark }), back],
       };
+    case "whatsapp":
+      return {
+        screen: "whatsapp",
+        targets: [
+          target("chat_contact_1", { label: "Mom / Team Chat", kind: "row" }),
+          target("chat_contact_2", { label: "Design Team", kind: "row" }),
+          back,
+        ],
+      };
+    case "chat":
+      return {
+        screen: "chat",
+        targets: [
+          target("input_chat_message", {
+            label: "Message field",
+            kind: "input",
+            text: state.chatInput || "Type a message...",
+            x: 0.05,
+            y: 0.8,
+            w: 0.7,
+            h: 0.07,
+          }),
+          target("btn_send_chat", { label: "Send message", kind: "button", x: 0.8, y: 0.8, w: 0.12, h: 0.07 }),
+          back,
+        ],
+      };
+    case "notes":
+      return {
+        screen: "notes",
+        targets: [
+          target("input_note_body", {
+            label: "Note text",
+            kind: "input",
+            text: state.notesText ?? "Meeting notes: Review agent swarm execution flow.",
+            x: 0.1,
+            y: 0.22,
+            w: 0.8,
+            h: 0.2,
+          }),
+          back,
+        ],
+      };
+    case "clock":
+      return {
+        screen: "clock",
+        targets: [
+          target("timer_status", {
+            label: "Timer status",
+            kind: "display",
+            clickable: false,
+            checked: state.timerRunning ?? false,
+            text: String(state.timerSeconds ?? 300),
+          }),
+          target("btn_timer_start", { label: "Start timer", kind: "button", clickable: true }),
+          target("btn_timer_pause", { label: "Pause timer", kind: "button", clickable: true }),
+          target("btn_timer_5", { label: "5 minute timer", kind: "button", clickable: true }),
+          target("btn_timer_reset", { label: "Reset timer", kind: "button", clickable: true }),
+          back,
+        ],
+      };
+    case "browser":
+      return { screen: "browser", targets: [back] };
+    case "blocked_apps":
+      return { screen: "blocked_apps", targets: [back] };
+    default:
+      return { screen: state.screen, targets: [back] };
   }
 }
 
@@ -81,7 +159,8 @@ function wireWebSurface(engine: SwarmEngine, emitter: ReturnType<typeof makeEmit
     if (event.role !== "executor" || event.action !== "EXECUTE") return;
     if (event.payload.scenario !== "phone" || event.payload.dryRun !== true) return;
     if (!event.targetId) return;
-    register(applyPhoneTarget(state, event.targetId));
+    const text = event.payload.action === "TEXT_INPUT" && typeof event.payload.text === "string" ? event.payload.text : undefined;
+    register(applyPhoneTarget(state, event.targetId, text));
   });
   register(INITIAL_PHONE_STATE);
   return { getState: () => state };
@@ -106,6 +185,8 @@ describe("SwarmEngine: primary phone goal loop", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       goal: "Open Settings and turn on Wi-Fi",
       timings: FAST,
       onLockChange: (next) => {
@@ -118,7 +199,7 @@ describe("SwarmEngine: primary phone goal loop", () => {
     engine.close();
 
     expect(executedPhoneTargets(emitter.events)).toEqual(["app_settings", "settings_wifi", "toggle_wifi"]);
-    expect(engine.phone).toEqual({ screen: "wifi", wifi: true, bluetooth: false, dark: false });
+    expect(engine.phone).toEqual({ screen: "wifi", wifi: true, bluetooth: false, dark: false, mt5Positions: [] });
     expect(surface.getState().wifi).toBe(true);
 
     const done = emitter.events.find((event) => event.action === "GOAL_DONE");
@@ -144,10 +225,10 @@ describe("SwarmEngine: primary phone goal loop", () => {
     }
 
     // Events carry the exact role colors and strictly increasing seq numbers.
-    expect(emitter.events.find((event) => event.role === "scanner")?.color).toBe("#00E5FF");
-    expect(emitter.events.find((event) => event.role === "analyst")?.color).toBe("#FFD600");
-    expect(emitter.events.find((event) => event.role === "risk")?.color).toBe("#FF3B5C");
-    expect(emitter.events.find((event) => event.role === "executor")?.color).toBe("#00E676");
+    expect(emitter.events.find((event) => event.role === "scanner")?.color).toBe("#0EA5E9");
+    expect(emitter.events.find((event) => event.role === "analyst")?.color).toBe("#F59E0B");
+    expect(emitter.events.find((event) => event.role === "risk")?.color).toBe("#F43F5E");
+    expect(emitter.events.find((event) => event.role === "executor")?.color).toBe("#10B981");
     expect(emitter.events.map((event) => event.seq)).toEqual(emitter.events.map((_, index) => index + 1));
 
     // Lock holder is visible on executor LOCK events and cleared afterwards.
@@ -159,11 +240,68 @@ describe("SwarmEngine: primary phone goal loop", () => {
     expect(engine.lockHolder).toBeNull();
   });
 
+  it("types and sends a WhatsApp message on the simulated phone with TEXT_INPUT", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
+      goal: "Open WhatsApp and send a message hello",
+      timings: FAST,
+    });
+    const surface = wireWebSurface(engine, emitter);
+
+    await waitFor(() => engine.goalDone, 4000, "goalDone");
+    engine.close();
+
+    expect(executedPhoneTargets(emitter.events)).toEqual([
+      "app_whatsapp",
+      "chat_contact_1",
+      "input_chat_message",
+      "btn_send_chat",
+    ]);
+    const typed = emitter.events.find(
+      (event) => event.role === "executor" && event.action === "EXECUTE" && event.payload.action === "TEXT_INPUT",
+    );
+    expect(typed?.targetId).toBe("input_chat_message");
+    expect(typed?.payload.text).toBe("hello");
+    expect(surface.getState().chatMessages).toEqual(["hello"]);
+    expect(engine.phone.chatMessages).toEqual(["hello"]);
+    const done = emitter.events.find((event) => event.action === "GOAL_DONE");
+    expect(done?.payload.summary).toContain("hello");
+  });
+
+  it("opens the Clock app and starts a 5 minute timer on the simulated phone", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
+      goal: "Open the Timer app and start a 5 minute timer",
+      timings: FAST,
+    });
+    const surface = wireWebSurface(engine, emitter);
+
+    await waitFor(() => engine.goalDone, 4000, "goalDone");
+    engine.close();
+
+    expect(executedPhoneTargets(emitter.events)).toEqual(["app_clock", "btn_timer_start"]);
+    expect(surface.getState().screen).toBe("clock");
+    expect(surface.getState().timerRunning).toBe(true);
+    expect(engine.phone.timerRunning).toBe(true);
+    const done = emitter.events.find((event) => event.action === "GOAL_DONE");
+    expect(done?.payload.summary).toContain("timer started");
+  });
+
   it("vetoes a factory reset goal with risk, never dispatches it, and settles blocked", async () => {
     const emitter = makeEmitter();
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       goal: "Factory reset the phone",
       timings: FAST,
     });
@@ -196,6 +334,8 @@ describe("SwarmEngine: primary phone goal loop", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       goal: "Open Settings and turn on Wi-Fi",
       timings: FAST,
     });
@@ -243,6 +383,8 @@ describe("SwarmEngine: primary phone goal loop", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       goal: "Open Settings and turn on Wi-Fi",
       timings: { ...FAST, preDispatchMs: 200 },
     });
@@ -284,6 +426,8 @@ describe("SwarmEngine: primary phone goal loop", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       goal: "Open Settings and turn on Wi-Fi",
       paused: true,
       timings: FAST,
@@ -302,6 +446,95 @@ describe("SwarmEngine: primary phone goal loop", () => {
     expect(executedPhoneTargets(emitter.events)).toEqual(["app_settings"]);
     engine.close();
   });
+
+  it("STEP runs exactly one agent cycle while paused and stays paused", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
+      goal: "Open Settings and turn on Wi-Fi",
+      paused: true,
+      timings: FAST,
+      jobTickMs: 0,
+    });
+    wireWebSurface(engine, emitter);
+    await sleep(80);
+    expect(emitter.events).toHaveLength(0);
+
+    engine.handleCommand({ type: "STEP" });
+    await waitFor(() => executedPhoneTargets(emitter.events).includes("app_settings"), 2500, "step 1 execute");
+    await sleep(160);
+    expect(engine.paused).toBe(true);
+    expect(executedPhoneTargets(emitter.events)).toEqual(["app_settings"]);
+    expect(emitter.events.some((event) => event.payload.control === "STEP")).toBe(true);
+
+    // No automatic continuation after the single step.
+    const countAfterStep = emitter.events.length;
+    await sleep(180);
+    expect(emitter.events.length).toBe(countAfterStep);
+
+    // A second STEP continues from the current screen.
+    engine.handleCommand({ type: "STEP" });
+    await waitFor(() => executedPhoneTargets(emitter.events).includes("settings_wifi"), 2500, "step 2 execute");
+    await sleep(120);
+    expect(executedPhoneTargets(emitter.events)).toEqual(["app_settings", "settings_wifi"]);
+    expect(engine.paused).toBe(true);
+    engine.close();
+  });
+
+  it("STEP is rejected while the kill switch is engaged", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
+      goal: "Open Settings and turn on Wi-Fi",
+      paused: true,
+      timings: FAST,
+      jobTickMs: 0,
+    });
+    wireWebSurface(engine, emitter);
+    engine.handleCommand({ type: "KILL" });
+    const before = emitter.events.length;
+    engine.handleCommand({ type: "STEP" });
+    await sleep(160);
+    expect(emitter.events.length).toBe(before);
+    expect(engine.paused).toBe(true);
+    expect(executedPhoneTargets(emitter.events)).toEqual([]);
+    engine.close();
+  });
+
+  it("STOP pauses the engine and stops running jobs", async () => {
+    const emitter = makeEmitter();
+    const engine = new SwarmEngine({
+      emit: emitter.emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
+      goal: "Open Settings and turn on Wi-Fi",
+      paused: true,
+      timings: FAST,
+      jobTickMs: 0,
+    });
+    wireWebSurface(engine, emitter);
+    engine.saveJob({
+      id: "job-stop",
+      name: "Stop me",
+      goal: "Open Settings and turn on Wi-Fi",
+      delaySeconds: 30,
+      stopType: "never",
+      status: "running",
+    });
+    engine.handleCommand({ type: "STOP" });
+    expect(engine.paused).toBe(true);
+    expect(engine.jobs[0]?.status).toBe("stopped");
+    expect(engine.jobs[0]?.lastResult).toBe("Stopped by user");
+    expect(emitter.events.some((event) => event.payload.control === "STOP")).toBe(true);
+    engine.close();
+  });
 });
 
 describe("SwarmEngine: optional paper-trading scenario", () => {
@@ -310,6 +543,8 @@ describe("SwarmEngine: optional paper-trading scenario", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       scenario: "trading",
       dryRun: true,
       market: simulatedMarket(),
@@ -357,6 +592,8 @@ describe("SwarmEngine: optional paper-trading scenario", () => {
     const engine = new SwarmEngine({
       emit: emitter.emit,
       log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: NO_LLM,
       scenario: "trading",
       paused: true,
       dryRun: true,
@@ -427,6 +664,32 @@ describe("SwarmEngine: optional paper-trading scenario", () => {
         (event) => event.role === "executor" && event.action === "EXECUTE" && event.payload.scenario === "trading",
       ),
     ).toHaveLength(1);
+    engine.close();
+  });
+
+  it("routes the analyst to a custom agent model, with per-role settings taking precedence", () => {
+    const engine = new SwarmEngine({
+      emit: makeEmitter().emit,
+      log: silentLogger,
+      dataDir: TEST_DATA_DIR,
+      llm: { baseUrl: "https://api.example.com/v1", apiKey: "test-key", model: "base-model", timeoutMs: 1000 },
+      goal: "Open Settings and turn on Wi-Fi",
+      timings: FAST,
+    });
+    expect(engine.analystHealth.model).toBe("base-model");
+    engine.saveAgent({
+      id: "ag-analyst",
+      name: "Custom Analyst",
+      role: "analyst",
+      description: "Own model",
+      color: "#F59E0B",
+      model: "custom-model",
+    });
+    expect(engine.analystHealth.model).toBe("custom-model");
+    engine.updateSettings({ llm: { ...engine.settings.llm, roleModels: { analyst: { model: "role-model" } } } });
+    expect(engine.analystHealth.model).toBe("role-model");
+    engine.deleteAgent("ag-analyst");
+    expect(engine.analystHealth.model).toBe("role-model");
     engine.close();
   });
 });
