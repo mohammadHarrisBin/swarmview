@@ -16,6 +16,8 @@ A local AI agent swarm that reads a phone screen, decides the next step, checks 
 
 ⭐ **If SwarmView is useful to you, a star helps more people find it.**
 
+[![♥ Donate via email](https://img.shields.io/badge/%E2%99%A5_Donate-via_email-F59E0B?style=for-the-badge&logo=gmail&logoColor=white)](mailto:harrishero2003@gmail.com?subject=SwarmView%20donation)
+
 </div>
 
 ## What it does
@@ -120,6 +122,12 @@ SwarmView touches real phones and real trading apps, so it ships with strict gua
 - **Secrets stay local.** API keys live in `apps/server/.env` or `data/settings.json`; both are gitignored and the API masks keys in responses.
 
 Use it only on devices and accounts you own or have permission to control.
+
+## Support
+
+SwarmView is free and open source. If it helped you, you can donate by email: [harrishero2003@gmail.com](mailto:harrishero2003@gmail.com?subject=SwarmView%20donation).
+
+[![♥ Donate via email](https://img.shields.io/badge/%E2%99%A5_Donate-via_email-F59E0B?style=for-the-badge&logo=gmail&logoColor=white)](mailto:harrishero2003@gmail.com?subject=SwarmView%20donation)
 
 ## License
 
